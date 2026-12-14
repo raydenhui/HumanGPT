@@ -183,7 +183,7 @@ jobs:
 
       - name: Check the Go test count did not drop
         env:
-          MINIMUM_GO_TESTS: "100"
+          MINIMUM_GO_TESTS: "114"
         run: |
           passed=$(grep -c '^--- PASS:' go-tests.txt || true)
           echo "Go tests passed: $passed (floor: $MINIMUM_GO_TESTS)"
@@ -210,7 +210,7 @@ jobs:
 
       - name: Check the compat test count did not drop
         env:
-          MINIMUM_COMPAT_TESTS: "18"
+          MINIMUM_COMPAT_TESTS: "20"
         run: |
           python - <<'EOF'
           import os

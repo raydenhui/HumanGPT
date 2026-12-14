@@ -34,6 +34,24 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 - **`once` (or non-streaming requests):** Type freely and press `Ctrl+S` or `Alt+Enter` to
   send the full reply at once.
 
+## Tool calls and structured output
+
+- **Tool picker (`t`):** Lists the tools offered in the request. If `tool_choice` forces a
+  function, that tool is preselected and marked `[forced]`. If `tool_choice` is `none`, tool
+  calls are disabled. If `tool_choice` is `required` or forces a tool, plain text replies are
+  blocked until you stage a tool call.
+- **Schema form (`Enter` on a tool):** Shows one field per property from the tool's JSON Schema,
+  with required fields marked `*`. Press `←` / `→` (or `Ctrl+N`) to cycle enum values,
+  `Ctrl+G` to generate valid example values, `Ctrl+J` to switch between the form and raw JSON,
+  or `Ctrl+E` to edit the JSON in `$EDITOR` (or `$VISUAL`).
+- **Validation and parallel calls:** Arguments are checked against the tool's JSON Schema before
+  staging or sending. Press `g` in the picker for a quick generated call, `Ctrl+A` in the form
+  to stage one call and add another, `x` in the picker to undo the last staged call, and
+  `Ctrl+S` to send all staged calls together.
+- **Structured output (`G` or `Ctrl+G`):** When a request asks for `response_format`
+  (`json_object` or `json_schema`), press `G` (or `Ctrl+G` while typing) to fill a matching
+  JSON skeleton. Sending checks the reply against the schema.
+
 ## Keybindings
 
 | Context | Key | Action |
@@ -43,6 +61,8 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Global | `q`, `Ctrl+C` | Quit |
 | Queue | `j` / `k`, `↑` / `↓` | Move between pending requests |
 | Queue | `Enter`, `i` | Claim and focus the reply box |
+| Queue | `t` | Open tool-call picker |
+| Queue | `G` | Generate JSON skeleton for `response_format` |
 | Queue | `T` | Open template picker |
 | Queue | `r` | Toggle raw request JSON |
 | Queue | `c` | Claim request |
@@ -52,7 +72,12 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Queue / History | `PgUp` / `PgDn`, `K` / `J` | Scroll detail pane |
 | Reply box | `Ctrl+S`, `Alt+Enter` | Send answer |
 | Reply box | `Ctrl+T` | Insert template |
+| Reply box | `Ctrl+G` | Generate JSON skeleton for `response_format` |
 | Reply box | `Esc` | Stop typing (keeps draft) |
+| Tool picker | `Enter` / `g` / `x` / `Ctrl+S` | Edit args / auto-gen call / undo staged / send staged calls |
+| Tool form | `Tab`, `←` / `→` | Move field / cycle enum value |
+| Tool form | `Ctrl+G` / `Ctrl+J` / `Ctrl+E` | Auto-gen args / toggle raw JSON / open `$EDITOR` |
+| Tool form | `Ctrl+A` / `Ctrl+S` | Stage call and add another / stage and send |
 | History | `R` | Return finished request to queue |
 | Templates | `n`, `e` / `Enter`, `d` | New, edit, or delete template |
 | Settings | `m` / `Space` / `Enter` | Toggle default stream mode |
