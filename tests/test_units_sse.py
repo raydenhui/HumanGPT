@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 
+from humangpt.errors import DiscardedError, RequestTimeoutError
 from humangpt.models import new_chat_completion, new_responses_envelope
 from humangpt.sse import (
     DONE,
     chat_chunks,
+    chat_error_frame,
     chat_tool_call_chunks,
     format_sse,
     format_sse_event,
     responses_chunks,
+    responses_error_frame,
     responses_events,
     responses_function_call_events,
     split_text_into_chunks,
@@ -211,3 +214,21 @@ class TestResponsesFunctionCallEvents:
         names = [n for n, _ in events]
         assert "response.function_call_arguments.delta" not in names
         assert events[-2][1]["arguments"] == ""
+
+
+class TestErrorFrames:
+    def test_chat_error_frame_is_openai_error_payload(self):
+        frame = chat_error_frame(DiscardedError())
+        assert frame.startswith("data: ") and frame.endswith("\n\n")
+        payload = json.loads(frame[len("data: "):])
+        assert payload == DiscardedError().to_payload()
+
+    def test_responses_error_frame_is_error_event(self):
+        frame = responses_error_frame(RequestTimeoutError(30))
+        name, data = frame.strip().split("\n", 1)
+        assert name == "event: error"
+        payload = json.loads(data[len("data: "):])
+        assert payload["type"] == "error"
+        assert payload["code"] == "request_timeout"
+        assert "30s" in payload["message"]
+        assert payload["param"] is None

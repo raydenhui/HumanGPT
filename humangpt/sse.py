@@ -60,6 +60,23 @@ def format_sse_event(event: str, payload: dict[str, Any]) -> str:
 DONE = "data: [DONE]\n\n"
 
 
+def chat_error_frame(error: Any) -> str:
+    """A mid-stream chat error, as the OpenAI API sends it: ``data: {"error": {...}}``.
+
+    ``error`` is an ``OpenAIErrorHeld``. The openai SDK raises ``APIError``
+    when it reads this frame.
+    """
+    return format_sse(error.to_payload())
+
+
+def responses_error_frame(error: Any) -> str:
+    """A mid-stream Responses error, as the OpenAI API sends it: an ``error`` event."""
+    return format_sse_event(
+        "error",
+        {"type": "error", "code": error.code, "message": error.message, "param": error.param},
+    )
+
+
 def split_text_into_chunks(text: str, mode: StreamMode) -> list[str]:
     """Split a human answer into streamable deltas that reconstruct ``text``.
 

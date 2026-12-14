@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import ValidationError
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from ..container import AppState
 from ..deps import get_state
@@ -20,6 +20,7 @@ from ..endpoint_utils import (
     openai_error_response,
     park_and_wait,
     parsed_body_or_error,
+    sse_or_error,
 )
 from ..errors import OpenAIErrorHeld
 from ..models import ResponsesRequest, validation_error_payload
@@ -32,7 +33,7 @@ router = APIRouter(tags=["responses"])
 async def create_response(
     request: Request,
     state: AppState = Depends(get_state),
-) -> JSONResponse:
+) -> Response:
     raw = await parsed_body_or_error(request)
     parsed, parse_error = _parse_responses(raw)
     if parse_error is not None:
@@ -61,22 +62,16 @@ async def create_response(
         return JSONResponse(response_row.body_json)
 
     # Streaming: live word-chunk deltas, or once-mode single delta.
-    from fastapi.responses import StreamingResponse
-
     from ..live_stream import stream_responses_live
+    from ..sse import responses_error_frame
 
-    delay_s = settings.stream_chunk_delay_ms / 1000.0
-
-    async def live_gen():
-        async for frame in stream_responses_live(
-            state.queue,
-            row,
-            timeout_s=settings.request_timeout_s or None,
-            delay_s=delay_s,
-        ):
-            yield frame
-
-    return StreamingResponse(live_gen(), media_type="text/event-stream")
+    frames = stream_responses_live(
+        state.queue,
+        row,
+        timeout_s=settings.request_timeout_s or None,
+        delay_s=settings.stream_chunk_delay_ms / 1000.0,
+    )
+    return await sse_or_error(frames, responses_error_frame)
 
 
 def _stream_mode(state: AppState, raw: dict[str, Any]) -> str:

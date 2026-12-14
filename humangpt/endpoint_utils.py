@@ -10,11 +10,11 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from .db import RequestRow, ResponseRow
 from .errors import DiscardedError, InterruptedError, OpenAIErrorHeld, RequestTimeoutError
@@ -118,6 +118,38 @@ async def park_and_wait(
 def non_streaming_chat(response_row: ResponseRow) -> JSONResponse:
     """Serve a persisted chat answer as a plain JSON envelope."""
     return JSONResponse(response_row.body_json)
+
+
+async def sse_or_error(
+    frames: AsyncIterator[str],
+    error_frame: Callable[[OpenAIErrorHeld], str],
+) -> Response:
+    """Serve a live SSE stream, or a plain HTTP error if it ends before any frame.
+
+    The status line goes out with the first byte, so we wait for the first
+    frame before choosing it. A request discarded, timed out, or interrupted
+    before that gets the same 503/504 JSON error as a non-streaming call.
+    After frames were sent the status is already 200, so a later error is
+    sent as one last SSE frame built by ``error_frame``.
+    """
+    try:
+        first: str | None = await anext(frames)
+    except StopAsyncIteration:
+        first = None
+    except OpenAIErrorHeld as exc:
+        return openai_error_response(exc)
+
+    async def body() -> AsyncIterator[str]:
+        if first is None:
+            return
+        yield first
+        try:
+            async for frame in frames:
+                yield frame
+        except OpenAIErrorHeld as exc:
+            yield error_frame(exc)
+
+    return StreamingResponse(body(), media_type="text/event-stream")
 
 
 async def streaming_chat(
