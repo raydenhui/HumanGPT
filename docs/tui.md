@@ -47,13 +47,15 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 
 ## Tool calls and structured output
 
-- **Tool picker (`t`):** Lists the tools offered in the request and shows the selected tool's
-  full description and parameters. If `tool_choice` forces a
+- **Tool picker (`t`):** Lists the tools offered in the request on the left and shows the
+  selected tool's full tutorial and parameters in a scrollable right-hand pane (`Tab` / `l` /
+  `PgUp` / `PgDn` / mouse wheel). If `tool_choice` forces a
   function, that tool is preselected and marked `[forced]`. If `tool_choice` is `none`, tool
   calls are disabled. If `tool_choice` is `required` or forces a tool, plain text replies are
   blocked until you stage a tool call.
-- **Schema form (`Enter` on a tool):** Shows the full tool description, one field per property from
-  the tool's JSON Schema (required fields marked `*`), and the focused field's description below.
+- **Schema form (`Enter` on a tool):** Shows one field per property from the tool's JSON Schema on
+  the left (required fields marked `*`), and the focused field's description plus the full tool
+  tutorial in the scrollable right-hand pane (`PgUp` / `PgDn` / `Ctrl+U` / `Ctrl+D` / mouse wheel).
   Press `←` / `→` (or `Ctrl+N`) to cycle enum values,
   `Ctrl+G` to generate valid example values, `Ctrl+J` to switch between the form and raw JSON,
   or `Ctrl+E` to edit the JSON in `$EDITOR` (or `$VISUAL`).
@@ -93,7 +95,9 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Reply box | `Ctrl+G` | Generate JSON skeleton for `response_format` |
 | Reply box | `Esc` | Stop typing (keeps draft) |
 | Tool picker | `Enter` / `g` / `x` / `Ctrl+S` | Edit args / auto-gen call / undo staged / send staged calls |
+| Tool picker | `Tab` / `l` / `J` / `K` / `PgUp` / `PgDn` / mouse wheel | Focus or scroll tool tutorial pane |
 | Tool form | `Tab`, `←` / `→` | Move field / cycle enum value |
+| Tool form | `PgUp` / `PgDn` / `Ctrl+U` / `Ctrl+D` / mouse wheel | Scroll field and tool tutorial pane |
 | Tool form | `Ctrl+G` / `Ctrl+J` / `Ctrl+E` | Auto-gen args / toggle raw JSON / open `$EDITOR` |
 | Tool form | `Ctrl+A` / `Ctrl+S` | Stage call and add another / stage and send |
 | History | `E` | Export answered request as YAML rule or replay fixture |
