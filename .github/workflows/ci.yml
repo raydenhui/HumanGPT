@@ -151,3 +151,88 @@ jobs:
               assert client.get("/v1/models").json()["data"][0]["id"] == "human-gpt"
           print("Wheel serves the UI shell and /v1/models.")
           EOF
+
+  go:
+    name: Go vet, test, and SDK compat
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: true
+
+      - name: Format and vet
+        run: |
+          unformatted=$(gofmt -l cmd internal)
+          if [[ -n "$unformatted" ]]; then
+            echo "Unformatted Go files:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+          go vet ./...
+
+      - name: Test
+        run: |
+          set -o pipefail
+          go test -race -v ./... | tee go-tests.txt
+
+      - name: Check the Go test count did not drop
+        env:
+          MINIMUM_GO_TESTS: "79"
+        run: |
+          passed=$(grep -c '^--- PASS:' go-tests.txt || true)
+          echo "Go tests passed: $passed (floor: $MINIMUM_GO_TESTS)"
+          if [[ "$passed" -lt "$MINIMUM_GO_TESTS" ]]; then
+            echo "Fewer Go tests passed ($passed) than floor ($MINIMUM_GO_TESTS). Raise the floor when tests are added." >&2
+            exit 1
+          fi
+
+      - name: Build static binary
+        run: CGO_ENABLED=0 go build -o ./bin/humangpt ./cmd/humangpt
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install compat dependencies
+        run: python -m pip install -r compat/requirements.txt
+
+      - name: Run SDK compat suite
+        env:
+          HUMANGPT_BIN: ${{ github.workspace }}/bin/humangpt
+        run: python -m pytest compat -q --junitxml=compat-results.xml
+
+      - name: Check the compat test count did not drop
+        env:
+          MINIMUM_COMPAT_TESTS: "18"
+        run: |
+          python - <<'EOF'
+          import os
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("compat-results.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          ran = sum(int(s.get("tests", 0)) - int(s.get("skipped", 0)) for s in suites)
+          floor = int(os.environ["MINIMUM_COMPAT_TESTS"])
+          print(f"Compat tests run: {ran} (floor: {floor})")
+          if ran < floor:
+              raise SystemExit(
+                  f"Only {ran} compat tests ran, below the floor of {floor}. "
+                  "A test was deleted or skipped. Raise the floor when tests are added."
+              )
+          EOF
+
+      - name: Upload compat test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-compat
+          path: compat-results.xml
+          if-no-files-found: ignore
+          retention-days: 14

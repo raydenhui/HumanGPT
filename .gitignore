@@ -20,3 +20,7 @@ ui/node_modules/
 # vite SSR scratch (local debug only)
 ui/.ssr-tmp/
 .coverage
+*.db-wal
+*.db-shm
+/bin/
+/dist/

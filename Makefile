@@ -1,4 +1,4 @@
-.PHONY: install run test test-ui lint build-ui build
+.PHONY: install run test test-ui lint build-ui build go-build go-test test-compat
 
 # Convenience wrapper. For a one-command install without touching your system
 # Python, prefer:   pipx run humangpt
@@ -26,3 +26,12 @@ build: build-ui
 	python -m build
 	python -m twine check dist/*
 	python -m twine upload dist/*
+
+go-build:
+	CGO_ENABLED=0 go build -o bin/humangpt ./cmd/humangpt
+
+go-test:
+	go vet ./... && go test -race -count=1 ./...
+
+test-compat:
+	python -m pytest compat -q
