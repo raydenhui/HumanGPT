@@ -102,6 +102,12 @@ func (m *Model) View() string {
 		body = m.overlay(body, m.renderModelEditorModal(), m.width, bodyH)
 	} else if m.apiKeyEditing {
 		body = m.overlay(body, m.renderAPIKeyEditorModal(), m.width, bodyH)
+	} else if m.timeoutEditing {
+		body = m.overlay(body, m.renderTimeoutEditorModal(), m.width, bodyH)
+	} else if m.snippetOpen {
+		body = m.overlay(body, m.renderSnippetModal(), m.width, bodyH)
+	} else if m.exportOpen {
+		body = m.overlay(body, m.renderExportModal(), m.width, bodyH)
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
@@ -135,7 +141,9 @@ func (m *Model) renderHeader() string {
 			op = m.client.Operator()
 		}
 		metaText = fmt.Sprintf("%s · %s · op:%s", m.serverLabel, m.meta.APIKeyMode, op)
-		if m.meta.AutoRules > 0 {
+		if m.meta.RulesPaused && m.meta.RulesFile != "" {
+			metaText = "rules:paused · " + metaText
+		} else if m.meta.AutoRules > 0 {
 			metaText = fmt.Sprintf("rules:%d auto · %s", m.meta.AutoRules, metaText)
 		}
 	}
@@ -156,8 +164,10 @@ func (m *Model) renderFooter() string {
 	switch {
 	case m.showHelp:
 		hints = []string{"? / Esc", "close help"}
+	case m.errorModal.open && m.errorModal.step == errorStepCustom:
+		hints = []string{"Tab", "field", "Enter/Ctrl+S", "send", "Esc", "back"}
 	case m.errorModal.open:
-		hints = []string{"1-8 / Enter", "inject", "j/k", "move", "Esc", "cancel"}
+		hints = []string{"1-9 / Enter", "select", "j/k", "move", "Esc", "cancel"}
 	case m.toolModal.open && m.toolModal.step == toolStepPicker:
 		hints = []string{"j/k", "pick", "Enter", "edit", "g", "auto-gen", "x", "undo", "Ctrl+S", "send", "Esc", "close"}
 	case m.toolModal.open:
@@ -168,6 +178,12 @@ func (m *Model) renderFooter() string {
 		hints = []string{"Tab", "next field", "Ctrl+S", "save", "Esc", "cancel"}
 	case m.apiKeyEditing:
 		hints = []string{"Enter/Ctrl+S", "save", "Ctrl+G", "generate", "Esc", "cancel"}
+	case m.timeoutEditing:
+		hints = []string{"Enter/Ctrl+S", "save", "Esc", "cancel"}
+	case m.snippetOpen:
+		hints = []string{"1 / y", "copy Python", "2", "copy curl", "Esc", "close"}
+	case m.exportOpen:
+		hints = []string{"1 / y", "copy YAML", "2", "append file", "3", "save fixture", "Esc", "close"}
 	case m.filtering:
 		hints = []string{"Enter", "apply filter", "Esc", "clear"}
 	case m.composing:
@@ -179,15 +195,15 @@ func (m *Model) renderFooter() string {
 		if m.detail != nil && m.detail.Suggestion != nil {
 			hints = append(hints, "a", "accept")
 		}
-		hints = append(hints, "T", "tpl", "d", "discard", "?", "help", "q", "quit")
+		hints = append(hints, "y", "copy", "T", "tpl", "d", "discard", "?", "help", "q", "quit")
 	case m.activeTab == tabHistory && m.detailFocus:
-		hints = []string{"j/k/↑/↓", "scroll", "PgUp/Dn", "page", "g/G", "top/end", "r", "raw", "Tab/Esc", "list", "?", "help"}
+		hints = []string{"j/k/↑/↓", "scroll", "PgUp/Dn", "page", "g/G", "top/end", "r", "raw", "y", "copy", "Tab/Esc", "list", "?", "help"}
 	case m.activeTab == tabHistory:
-		hints = []string{"j/k", "move", "Tab", "scroll", "r", "raw", "R", "requeue", "/", "search", "?", "help", "q", "quit"}
+		hints = []string{"j/k", "move", "Tab", "scroll", "E", "export", "f", "resend", "y", "copy", "R", "requeue", "?", "help", "q", "quit"}
 	case m.activeTab == tabTemplates:
 		hints = []string{"j/k", "move", "n", "new", "e", "edit", "d", "delete", "?", "help", "q", "quit"}
 	case m.activeTab == tabSettings:
-		hints = []string{"m", "mode", "+/-", "delay", "a", "API key", "v", "show/hide", "j/k", "model", "n/e/d", "models", "?", "help", "q", "quit"}
+		hints = []string{"m", "mode", "+/-/D", "delay", "t", "timeout", "p", "theme", "b", "bell", "a/v", "key", "c", "snippet", "u/R", "rules", "?", "help"}
 	}
 
 	var parts []string
@@ -335,6 +351,8 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 		mode := sel.StreamMode
 		if !sel.Stream {
 			mode = "non-stream"
+		} else if mode == openai.ModeCharChunk {
+			mode = fmt.Sprintf("char-chunk · %dms grace", m.settings.ChunkDelayMS)
 		}
 		replyLabel := fmt.Sprintf("Reply (%s)", mode)
 		if m.detail != nil && m.detail.Request.ID == sel.ID {
@@ -452,11 +470,16 @@ func (m *Model) renderDetailContent(w int) string {
 			b.WriteString(wrapText(text, max(16, w-2)) + "\n")
 		}
 		for _, img := range msg.Images {
-			label := img
 			if strings.HasPrefix(img, "data:") {
-				label = fmt.Sprintf("[inline image: %d bytes]", len(img))
+				if preview, imgMeta, ok := RenderInlineImagePreview(img, min(40, max(12, w-8)), 8); ok {
+					b.WriteString("  " + m.theme.muted.Render(fmt.Sprintf("[image] %s (o open)", imgMeta)) + "\n")
+					b.WriteString(preview + "\n")
+					continue
+				}
+				b.WriteString("  " + m.theme.muted.Render(fmt.Sprintf("[image] inline %d bytes (o open)", len(img))) + "\n")
+				continue
 			}
-			b.WriteString("  " + m.theme.muted.Render("[image] "+truncate(label, max(16, w-12))) + "\n")
+			b.WriteString("  " + m.theme.muted.Render("[image] "+truncate(img, max(16, w-16))+" (o open)") + "\n")
 		}
 		for _, tc := range msg.ToolCalls {
 			b.WriteString("  " + m.theme.keyHint.Render("-> "+tc.Name) + " " + tc.Arguments + "\n")
@@ -512,12 +535,36 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 	w := max(30, m.width-2)
 	innerW := max(20, w-2)
 	var b strings.Builder
-	b.WriteString(m.theme.sectionTitle.Render("Stream Settings") + "\n")
-	b.WriteString(fmt.Sprintf("  Default mode (m):  %s\n", m.theme.keyHint.Render(m.settings.StreamMode)))
-	b.WriteString(fmt.Sprintf("  Chunk delay (+/-): %d ms\n\n", m.settings.ChunkDelayMS))
+	b.WriteString(m.theme.sectionTitle.Render("Stream & Queue Settings") + "\n")
+	b.WriteString(fmt.Sprintf("  Default mode (m):     %s  %s\n", m.theme.keyHint.Render(m.settings.StreamMode), m.theme.muted.Render("(word-chunk / char-chunk / once)")))
+	b.WriteString(fmt.Sprintf("  Chunk delay (+/-, D): %d ms  %s\n", m.settings.ChunkDelayMS, m.theme.muted.Render("(presets: 0/150/300/500/1000)")))
+	timeoutLabel := fmt.Sprintf("%ds", m.settings.RequestTimeoutS)
+	if m.settings.RequestTimeoutS == 0 {
+		timeoutLabel = "disabled (0s)"
+	}
+	b.WriteString(fmt.Sprintf("  Request timeout (t):  %s\n", m.theme.keyHint.Render(timeoutLabel)))
+	themeLabel := m.settings.Theme
+	if themeLabel == "" {
+		themeLabel = "dark"
+	}
+	bellLabel := "off"
+	if m.settings.Bell {
+		bellLabel = "on"
+	}
+	b.WriteString(fmt.Sprintf("  Theme (p) / Bell (b): %s / %s\n\n", m.theme.keyHint.Render(themeLabel), m.theme.keyHint.Render(bellLabel)))
 
-	b.WriteString(m.theme.sectionTitle.Render("API Authentication") + "\n")
-	b.WriteString(fmt.Sprintf("  API key (a):       %s  %s\n\n", m.theme.keyHint.Render(m.displayAPIKey()), m.theme.muted.Render("(v show/hide)")))
+	b.WriteString(m.theme.sectionTitle.Render("API Authentication & Connect") + "\n")
+	b.WriteString(fmt.Sprintf("  API key (a):          %s  %s\n", m.theme.keyHint.Render(m.displayAPIKey()), m.theme.muted.Render("(v show/hide · Y copy · c snippet)")))
+	if m.meta != nil && m.meta.RulesFile != "" {
+		rulesStatus := "active"
+		if m.settings.RulesPaused {
+			rulesStatus = "paused"
+		}
+		b.WriteString(fmt.Sprintf("  Rules (u pause, R):   %s (%s · %d auto)\n", m.theme.keyHint.Render(rulesStatus), truncate(m.meta.RulesFile, max(16, innerW-40)), m.meta.AutoRules))
+	} else {
+		b.WriteString(fmt.Sprintf("  Rules (u pause, R):   %s\n", m.theme.muted.Render("none loaded (start with --rules <file>)")))
+	}
+	b.WriteString("\n")
 
 	b.WriteString(m.theme.sectionTitle.Render(fmt.Sprintf("Models (%d)", len(m.models))) + "\n")
 	for i, mod := range m.models {
@@ -537,14 +584,14 @@ func (m *Model) renderHelpModal() string {
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
 		"Queue:         j/k move · Tab/l scroll prompt · Enter/i reply · t tool · e error",
-		"               a accept rule · G JSON · T template · r raw · c claim · d discard · x timeout",
+		"               a accept rule · y copy · o open image · G JSON · T template · c/d/x",
 		"Scroll prompt: j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · Tab/Esc back",
 		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T template · Ctrl+G JSON · Esc exit",
-		"               word-chunk mode sends each finished word as you type",
+		"               word-chunk streams completed words; char-chunk waits grace delay ms",
 		"Tool modal:    Enter form · g auto-gen · Ctrl+J raw · Ctrl+E $EDITOR · Ctrl+A +add",
-		"History:       j/k move · Tab/l scroll · R requeue · r raw JSON · / search",
+		"History:       j/k move · Tab/l scroll · E export rule/fixture · f resend · y copy · R requeue",
 		"Templates:     n new · e edit · d delete",
-		"Settings:      m toggle mode · +/- delay · a API key · v show/hide · n/e/d models",
+		"Settings:      m mode · +/-/D delay · t timeout · p theme · b bell · a/v/Y key · c snippet · u/R rules",
 		"",
 		"Press ? or Esc to close.",
 	}, "\n")
@@ -619,6 +666,95 @@ func (m *Model) renderAPIKeyEditorModal() string {
 		m.theme.muted.Render("Enter / Ctrl+S save · Ctrl+G generate random · Esc cancel"),
 	}
 	return m.theme.modalBox.Width(min(72, max(48, m.width-8))).Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) renderTimeoutEditorModal() string {
+	lines := []string{
+		m.theme.sectionTitle.Render("Set Request Timeout"),
+		m.theme.muted.Render("Seconds a parked request waits before returning 504 (0 = never expire)."),
+		"",
+		m.timeoutInput.View(),
+		"",
+		m.theme.muted.Render("Enter / Ctrl+S save · Esc cancel"),
+	}
+	return m.theme.modalBox.Width(min(68, max(44, m.width-8))).Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) buildQuickSnippets() (py, curlCmd string) {
+	base := "http://127.0.0.1:8000/v1"
+	if m.meta != nil && strings.TrimSpace(m.meta.APIBaseURL) != "" {
+		base = m.meta.APIBaseURL
+	}
+	model := "human-gpt"
+	if len(m.models) > 0 && m.models[0].ID != "" {
+		model = m.models[0].ID
+	}
+	key := strings.TrimSpace(m.settings.APIKey)
+	if key == "" {
+		key = "sk-any"
+	}
+	py = fmt.Sprintf(
+		"from openai import OpenAI\n\nclient = OpenAI(api_key=%q, base_url=%q)\nresp = client.chat.completions.create(\n    model=%q,\n    messages=[{\"role\": \"user\", \"content\": \"Hello!\"}],\n)\nprint(resp.choices[0].message.content)",
+		key, base, model,
+	)
+	curlCmd = fmt.Sprintf(
+		"curl %s/chat/completions \\\n  -H 'Content-Type: application/json' \\\n  -H 'Authorization: Bearer %s' \\\n  -d '{\"model\":%q,\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}'",
+		base, key, model,
+	)
+	return py, curlCmd
+}
+
+func (m *Model) renderSnippetModal() string {
+	py, curlCmd := m.buildQuickSnippets()
+	lines := []string{
+		m.theme.sectionTitle.Render("Quick Connect Snippets"),
+		"",
+		m.theme.keyHint.Render("[1 / y] Python (openai SDK):"),
+		py,
+		"",
+		m.theme.keyHint.Render("[2] curl:"),
+		curlCmd,
+		"",
+		m.theme.muted.Render("1 / y copy Python · 2 copy curl · Esc close"),
+	}
+	return m.theme.modalBox.Width(min(84, max(50, m.width-6))).Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) renderExportModal() string {
+	lines := []string{
+		m.theme.sectionTitle.Render("Export Answered Request"),
+		m.theme.muted.Render("Target: " + shortID(m.detail.Request.ID)),
+		"",
+		m.theme.itemNormal.Render("[1 / y] Copy YAML auto rule to clipboard"),
+		m.theme.itemNormal.Render("[2]     Append YAML rule to " + m.exportRulePath()),
+		m.theme.itemNormal.Render("[3]     Save replay fixture to ./fixtures/"),
+		"",
+		m.theme.muted.Render("1-3 / y export · Esc cancel"),
+	}
+	return m.theme.modalBox.Width(min(64, max(44, m.width-8))).Render(strings.Join(lines, "\n"))
+}
+
+func copyRequestDetailText(d *client.RequestDetail, showRaw bool) string {
+	if showRaw {
+		var buf bytes.Buffer
+		if json.Indent(&buf, d.Body, "", "  ") == nil {
+			return buf.String()
+		}
+		return string(d.Body)
+	}
+	var b strings.Builder
+	for _, msg := range d.Summary.Messages {
+		fmt.Fprintf(&b, "[%s]\n%s\n\n", msg.Role, msg.Text)
+	}
+	if len(d.Response) > 0 && string(d.Response) != "null" {
+		var buf bytes.Buffer
+		if json.Indent(&buf, d.Response, "", "  ") == nil {
+			fmt.Fprintf(&b, "[response]\n%s\n", buf.String())
+		} else {
+			fmt.Fprintf(&b, "[response]\n%s\n", string(d.Response))
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (m *Model) overlay(_, modal string, w, h int) string {
