@@ -1,0 +1,42 @@
+# Example YAML rules file for HumanGPT.
+# Validate with: humangpt rules check examples/rules.example.yaml
+# Run with:      humangpt --rules examples/rules.example.yaml
+
+unmatched: wait # wait | error | default
+
+rules:
+  # Auto-answer health or ping prompts without parking.
+  - name: ping-auto
+    mode: auto
+    match:
+      user_regex: "^ping (.+)$"
+    reply:
+      text: "pong {{match.1}} on {{model}}"
+
+  # Auto-call get_weather using JSON Schema example values.
+  - name: weather-tool-auto
+    mode: auto
+    match:
+      has_tool: get_weather
+    tool_call:
+      name: get_weather
+      auto_args: true
+
+  # Inject a 429 rate-limit error when the prompt asks for it.
+  - name: trigger-rate-limit
+    mode: auto
+    match:
+      user_regex: "(?i)rate limit"
+    error:
+      status: 429
+      code: rate_limit_exceeded
+      message: Rate limit exceeded (from rule).
+      retry_after_s: 5
+
+  # Park matching requests and show a suggestion banner in the TUI (press a to accept).
+  - name: hello-suggest
+    mode: suggest
+    match:
+      user_regex: "(?i)^hello"
+    reply:
+      text: "Hello! Received on {{endpoint}} for {{model}}."

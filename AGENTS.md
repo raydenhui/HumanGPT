@@ -163,6 +163,7 @@ Keep `README.md` short: what it is, install, quick start, and links. Details liv
 - [docs/architecture.md](docs/architecture.md) owns the layout, data model, restart behaviour,
   and the guide to adding an endpoint.
 - [docs/configuration.md](docs/configuration.md) owns env vars and the security note.
+- [docs/install.md](docs/install.md) owns binary installation, `install.sh`, and Docker setup.
 - [docs/testing.md](docs/testing.md) owns the test layout and CI.
 
 Update the doc that owns a behaviour in the same pull request as the change.
