@@ -1,0 +1,444 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/raydenhui/HumanGPT/internal/openai"
+	"github.com/raydenhui/HumanGPT/internal/queue"
+	"github.com/raydenhui/HumanGPT/internal/store"
+)
+
+func (s *Server) operatorRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/meta", s.apiMeta)
+	mux.HandleFunc("GET /api/events", s.apiEvents)
+	mux.HandleFunc("GET /api/requests", s.apiListRequests)
+	mux.HandleFunc("GET /api/requests/{id}", s.apiGetRequest)
+	mux.HandleFunc("POST /api/requests/{id}/claim", s.apiClaim)
+	mux.HandleFunc("POST /api/requests/{id}/delta", s.apiDelta)
+	mux.HandleFunc("POST /api/requests/{id}/answer", s.apiAnswer)
+	mux.HandleFunc("POST /api/requests/{id}/discard", s.apiRelease(store.StateDiscarded))
+	mux.HandleFunc("POST /api/requests/{id}/timeout", s.apiRelease(store.StateTimedOut))
+	mux.HandleFunc("POST /api/requests/{id}/requeue", s.apiRequeue)
+	mux.HandleFunc("GET /api/templates", s.apiListTemplates)
+	mux.HandleFunc("PUT /api/templates/{name}", s.apiSaveTemplate)
+	mux.HandleFunc("DELETE /api/templates/{name}", s.apiDeleteTemplate)
+	mux.HandleFunc("GET /api/settings", s.apiGetSettings)
+	mux.HandleFunc("PUT /api/settings", s.apiPutSettings)
+	mux.HandleFunc("GET /api/models", s.apiListModels)
+	mux.HandleFunc("PUT /api/models/{id...}", s.apiSaveModel)
+	mux.HandleFunc("DELETE /api/models/{id...}", s.apiDeleteModel)
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, openai.NewError(http.StatusNotFound, "invalid_request_error", "unknown_url",
+			"Unknown operator API URL: %s %s", r.Method, r.URL.Path))
+	})
+}
+
+// decode reads an optional JSON body into v. An empty body is fine.
+func decode(r *http.Request, v any) *openai.APIError {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
+	if err != nil {
+		return openai.BadJSON()
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return openai.NewError(http.StatusBadRequest, "invalid_request_error", "", "Invalid JSON body: %v", err)
+	}
+	return nil
+}
+
+func badRequest(w http.ResponseWriter, format string, args ...any) {
+	writeError(w, openai.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_request", format, args...))
+}
+
+// ---------------------------------------------------------------- meta
+
+// Meta is the operator UI's header data.
+type Meta struct {
+	Version       string       `json:"version"`
+	APIBaseURL    string       `json:"api_base_url"`
+	Pending       int          `json:"pending"`
+	Models        []ModelEntry `json:"models"`
+	Settings      Settings     `json:"settings"`
+	APIKeyMode    string       `json:"api_key_mode"`
+	TimeoutS      int          `json:"request_timeout_s"`
+	OperatorCount int          `json:"operators"`
+}
+
+func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
+	pending, _ := s.store.CountPending()
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	mode := "any"
+	if s.cfg.APIKey != "" {
+		mode = "fixed"
+	}
+	writeJSON(w, http.StatusOK, Meta{
+		Version: s.version, APIBaseURL: fmt.Sprintf("%s://%s/v1", scheme, r.Host), Pending: pending,
+		Models: s.Catalog(), Settings: s.settings(), APIKeyMode: mode,
+		TimeoutS: int(s.queue.Timeout().Seconds()), OperatorCount: s.hub.Subscribers(),
+	})
+}
+
+// ---------------------------------------------------------------- requests
+
+// RequestItem is a request in a list: the row plus a few summary fields.
+type RequestItem struct {
+	*store.Request
+	Snippet      string   `json:"snippet"`
+	Tools        []string `json:"tools"`
+	Images       int      `json:"images"`
+	PromptTokens int      `json:"prompt_tokens"`
+}
+
+func toItem(r *store.Request) RequestItem {
+	var sum openai.Summary
+	_ = json.Unmarshal(r.Summary, &sum)
+	item := RequestItem{Request: r, Snippet: sum.Snippet, Images: sum.Images, PromptTokens: sum.PromptTokens, Tools: []string{}}
+	for _, t := range sum.Tools {
+		item.Tools = append(item.Tools, t.Name)
+	}
+	return item
+}
+
+func (s *Server) apiListRequests(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	f := store.ListFilter{Pending: q.Get("state") != "done", Limit: limit, Search: q.Get("q")}
+	rows, err := s.store.ListRequests(f)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	items := make([]RequestItem, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, toItem(row))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": items})
+}
+
+// RequestDetail is everything the operator needs to answer one request.
+type RequestDetail struct {
+	Request  RequestItem     `json:"request"`
+	Summary  openai.Summary  `json:"summary"`
+	Body     json.RawMessage `json:"body"`
+	Response json.RawMessage `json:"response"`
+	Answer   json.RawMessage `json:"answer"`
+	Emitted  string          `json:"emitted"`
+}
+
+func (s *Server) apiGetRequest(w http.ResponseWriter, r *http.Request) {
+	row, err := s.store.GetRequest(r.PathValue("id"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	d := RequestDetail{Request: toItem(row), Body: row.Body, Response: json.RawMessage("null"), Answer: json.RawMessage("null")}
+	_ = json.Unmarshal(row.Summary, &d.Summary)
+	if resp, err := s.store.GetResponse(row.ID); err == nil {
+		d.Response, d.Answer = resp.Body, resp.Answer
+	}
+	if row.State == store.StatePending {
+		d.Emitted = s.queue.Emitted(row.ID)
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) apiClaim(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Operator string `json:"operator"`
+	}
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	if strings.TrimSpace(in.Operator) == "" {
+		in.Operator = "anonymous"
+	}
+	if err := s.queue.Claim(r.PathValue("id"), in.Operator); err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiDelta(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Text *string `json:"text"`
+	}
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	if in.Text == nil {
+		badRequest(w, "text is required")
+		return
+	}
+	if err := s.queue.Delta(r.PathValue("id"), *in.Text); err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// AnswerInput is the body of POST /api/requests/{id}/answer.
+type AnswerInput struct {
+	Operator     string          `json:"operator"`
+	Text         string          `json:"text"`
+	ToolCalls    []ToolCallInput `json:"tool_calls"`
+	FinishReason string          `json:"finish_reason"`
+}
+
+// ToolCallInput is one tool call. Arguments may be a JSON string or a JSON
+// object; both end up as the arguments string the client receives.
+type ToolCallInput struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+func (in AnswerInput) toAnswer() (openai.Answer, error) {
+	a := openai.Answer{Text: in.Text, FinishReason: in.FinishReason}
+	for i, c := range in.ToolCalls {
+		args := strings.TrimSpace(string(c.Arguments))
+		if strings.HasPrefix(args, `"`) {
+			var s string
+			if err := json.Unmarshal(c.Arguments, &s); err != nil {
+				return a, fmt.Errorf("tool_calls.%d.arguments: %v", i, err)
+			}
+			args = s
+		}
+		if args == "null" {
+			args = ""
+		}
+		a.ToolCalls = append(a.ToolCalls, openai.ToolCall{ID: c.ID, Name: c.Name, Arguments: args})
+	}
+	return a, a.Normalize()
+}
+
+func (s *Server) apiAnswer(w http.ResponseWriter, r *http.Request) {
+	var in AnswerInput
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	row, err := s.store.GetRequest(r.PathValue("id"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	if row.State != store.StatePending {
+		storeError(w, store.ErrNotPending)
+		return
+	}
+	// Words already streamed belong to the answer even if the final body
+	// left them out (for example, the operator typed, then chose a tool call).
+	if emitted := s.queue.Emitted(row.ID); in.Text == "" && emitted != "" {
+		in.Text = emitted
+	}
+	answer, err := in.toAnswer()
+	if err != nil {
+		badRequest(w, "%s", err.Error())
+		return
+	}
+	var sum openai.Summary
+	_ = json.Unmarshal(row.Summary, &sum)
+	meta := openai.Meta{
+		RequestID: row.ID, Model: row.Model, PromptTokens: sum.PromptTokens,
+		Created: int64(row.CreatedAt), ToolChoice: sum.ToolChoice,
+	}
+	var envelope any
+	if row.Endpoint == openai.EndpointResponses {
+		envelope = openai.BuildResponse(meta, answer)
+	} else {
+		envelope = openai.BuildChat(meta, answer)
+	}
+	operator := strings.TrimSpace(in.Operator)
+	if operator == "" {
+		operator = "anonymous"
+	}
+	if err := s.queue.Answer(row.ID, operator, row.Stream, answer, envelope); err != nil {
+		storeError(w, err)
+		return
+	}
+	state := store.StateAnswered
+	if row.Stream {
+		state = store.StateStreamed
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request_id": row.ID, "state": state, "response": envelope})
+}
+
+func (s *Server) apiRelease(state string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := s.queue.Release(r.PathValue("id"), state); err != nil {
+			storeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": state})
+	}
+}
+
+func (s *Server) apiRequeue(w http.ResponseWriter, r *http.Request) {
+	if err := s.queue.Requeue(r.PathValue("id")); err != nil {
+		if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrNotPending) {
+			writeError(w, openai.NewError(http.StatusConflict, "invalid_request_error", "request_pending", "%s", err.Error()))
+			return
+		}
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": store.StatePending})
+}
+
+// ---------------------------------------------------------------- templates
+
+func (s *Server) apiListTemplates(w http.ResponseWriter, _ *http.Request) {
+	ts, err := s.store.ListTemplates()
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": ts})
+}
+
+func (s *Server) apiSaveTemplate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Body string `json:"body"`
+	}
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	if err := s.store.SaveTemplate(r.PathValue("name"), in.Body); err != nil {
+		badRequest(w, "%s", err.Error())
+		return
+	}
+	s.hub.Publish(queue.Event{Type: "templates.updated"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiDeleteTemplate(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeleteTemplate(r.PathValue("name")); err != nil {
+		storeError(w, err)
+		return
+	}
+	s.hub.Publish(queue.Event{Type: "templates.updated"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---------------------------------------------------------------- settings
+
+func (s *Server) apiGetSettings(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.settings())
+}
+
+func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
+	in := s.settings()
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	if !openai.ValidMode(in.StreamMode) {
+		badRequest(w, "stream_mode must be word-chunk or once")
+		return
+	}
+	if in.ChunkDelayMS < 0 || in.ChunkDelayMS > 10000 {
+		badRequest(w, "stream_chunk_delay_ms must be between 0 and 10000")
+		return
+	}
+	_ = s.store.SetSetting(settingStreamMode, in.StreamMode)
+	_ = s.store.SetSetting(settingChunkDelay, strconv.Itoa(in.ChunkDelayMS))
+	s.hub.Publish(queue.Event{Type: "settings.updated"})
+	writeJSON(w, http.StatusOK, s.settings())
+}
+
+// ---------------------------------------------------------------- models
+
+func (s *Server) apiListModels(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"models": s.Catalog()})
+}
+
+func (s *Server) apiSaveModel(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Description string          `json:"description"`
+		Pricing     json.RawMessage `json:"pricing"`
+	}
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	pricing := strings.TrimSpace(string(in.Pricing))
+	if pricing == "null" {
+		pricing = ""
+	}
+	if pricing != "" && !json.Valid([]byte(pricing)) {
+		badRequest(w, "pricing must be JSON")
+		return
+	}
+	if err := s.store.SaveModelMeta(store.ModelMeta{ID: r.PathValue("id"), Description: in.Description, Pricing: pricing}); err != nil {
+		badRequest(w, "%s", err.Error())
+		return
+	}
+	s.hub.Publish(queue.Event{Type: "models.updated"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) apiDeleteModel(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeleteModelMeta(r.PathValue("id")); err != nil {
+		storeError(w, err)
+		return
+	}
+	s.hub.Publish(queue.Event{Type: "models.updated"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---------------------------------------------------------------- events
+
+func (s *Server) apiEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, openai.NewError(http.StatusInternalServerError, "server_error", "", "streaming is not supported"))
+		return
+	}
+	events, cancel := s.hub.Subscribe()
+	defer cancel()
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, openai.EventFrame("hello", map[string]any{"version": s.version}))
+	flusher.Flush()
+
+	keepalive := time.NewTicker(s.cfg.SSEKeepalive)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case e, ok := <-events:
+			if !ok {
+				return
+			}
+			if _, err := io.WriteString(w, openai.EventFrame(e.Type, e)); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-keepalive.C:
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
