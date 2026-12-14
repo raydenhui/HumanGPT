@@ -127,6 +127,44 @@ async def test_chat_stream_tool_calls(sdk, operator):
     assert finish == "tool_calls"
 
 
+async def test_chat_stream_parallel_tool_calls(sdk, operator):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(
+            model="human-gpt",
+            messages=[{"role": "user", "content": "Rome and Oslo?"}],
+            tools=[WEATHER_TOOL],
+            stream=True,
+        )
+    )
+    row = await operator.pending()
+    await operator.answer(
+        row["id"],
+        tool_calls=[
+            {"name": "get_weather", "arguments": {"city": "Rome"}},
+            {"name": "get_weather", "arguments": {"city": "Oslo"}},
+        ],
+    )
+
+    stream = await task
+    by_index: dict[int, dict[str, str]] = {}
+    finish = None
+    async for chunk in stream:
+        choice = chunk.choices[0]
+        for call in choice.delta.tool_calls or []:
+            slot = by_index.setdefault(call.index, {"id": "", "name": "", "args": ""})
+            if call.id:
+                slot["id"] = call.id
+            if call.function.name:
+                slot["name"] = call.function.name
+            slot["args"] += call.function.arguments or ""
+        finish = choice.finish_reason or finish
+
+    assert finish == "tool_calls"
+    assert len(by_index) == 2
+    assert all(by_index[i]["id"].startswith("call_") and by_index[i]["name"] == "get_weather" for i in (0, 1))
+    assert [json.loads(by_index[i]["args"])["city"] for i in (0, 1)] == ["Rome", "Oslo"]
+
+
 async def test_chat_stream_helper_accumulates(sdk, operator):
     """The SDK's higher-level stream helper builds the final message."""
 
@@ -203,6 +241,38 @@ async def test_responses_stream_tool_call(sdk, operator):
     call = final.output[0]
     assert call.type == "function_call" and call.name == "get_weather"
     assert json.loads(call.arguments) == {"city": "Oslo"}
+
+
+async def test_responses_stream_parallel_tool_calls(sdk, operator):
+    task = asyncio.create_task(
+        sdk.responses.create(
+            model="human-gpt",
+            input="weather in Oslo and book flight",
+            stream=True,
+            tools=[
+                {"type": "function", "name": "get_weather", "parameters": {"type": "object"}},
+                {"type": "function", "name": "book_flight", "parameters": {"type": "object"}},
+            ],
+        )
+    )
+    row = await operator.pending("/v1/responses")
+    await operator.answer(
+        row["id"],
+        tool_calls=[
+            {"name": "get_weather", "arguments": {"city": "Oslo"}},
+            {"name": "book_flight", "arguments": {"to": "Tokyo"}},
+        ],
+    )
+
+    stream = await task
+    final = None
+    async for event in stream:
+        if event.type == "response.completed":
+            final = event.response
+    assert final is not None and len(final.output) == 2
+    assert [c.name for c in final.output] == ["get_weather", "book_flight"]
+    assert json.loads(final.output[0].arguments) == {"city": "Oslo"}
+    assert json.loads(final.output[1].arguments) == {"to": "Tokyo"}
 
 
 async def test_responses_stream_helper(sdk, operator):

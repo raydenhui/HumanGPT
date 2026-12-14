@@ -79,6 +79,8 @@ func (m *Model) View() string {
 
 	if m.showHelp {
 		body = m.overlay(body, m.renderHelpModal(), m.width, bodyH)
+	} else if m.toolModal.open {
+		body = m.overlay(body, m.renderToolModal(), m.width, bodyH)
 	} else if m.tplPicking {
 		body = m.overlay(body, m.renderTemplatePickerModal(), m.width, bodyH)
 	} else if m.tplEditing {
@@ -136,6 +138,10 @@ func (m *Model) renderFooter() string {
 	switch {
 	case m.showHelp:
 		hints = []string{"? / Esc", "close help"}
+	case m.toolModal.open && m.toolModal.step == toolStepPicker:
+		hints = []string{"j/k", "pick", "Enter", "edit", "g", "auto-gen", "x", "undo", "Ctrl+S", "send", "Esc", "close"}
+	case m.toolModal.open:
+		hints = []string{"Tab", "field", "Ctrl+G", "gen", "Ctrl+J", "raw/form", "Ctrl+E", "$EDITOR", "Ctrl+A", "+add", "Ctrl+S", "send", "Esc", "back"}
 	case m.tplPicking:
 		hints = []string{"j/k", "pick", "Enter", "insert", "Esc", "cancel"}
 	case m.tplEditing || m.modelEditing:
@@ -143,9 +149,9 @@ func (m *Model) renderFooter() string {
 	case m.filtering:
 		hints = []string{"Enter", "apply filter", "Esc", "clear"}
 	case m.composing:
-		hints = []string{"Ctrl+S / Alt+Enter", "send", "Ctrl+T", "template", "Esc", "stop typing"}
+		hints = []string{"Ctrl+S / Alt+Enter", "send", "Ctrl+T", "template", "Ctrl+G", "JSON", "Esc", "stop typing"}
 	case m.activeTab == tabQueue:
-		hints = []string{"j/k", "move", "Enter/i", "reply", "T", "template", "r", "raw", "c", "claim", "d", "discard", "x", "timeout", "/", "filter", "?", "help", "q", "quit"}
+		hints = []string{"j/k", "move", "Enter/i", "reply", "t", "tool", "G", "JSON", "T", "template", "r", "raw", "c", "claim", "d", "discard", "x", "timeout", "/", "filter", "?", "help", "q", "quit"}
 	case m.activeTab == tabHistory:
 		hints = []string{"j/k", "move", "r", "raw", "R", "requeue", "/", "search", "?", "help", "q", "quit"}
 	case m.activeTab == tabTemplates:
@@ -290,12 +296,26 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 			mode = "non-stream"
 		}
 		replyLabel := fmt.Sprintf("Reply (%s)", mode)
+		if m.detail != nil && m.detail.Request.ID == sel.ID {
+			if rf := openai.ParseResponseFormat(m.detail.Summary.ResponseFormat); rf.Kind != "" {
+				replyLabel += " · " + rf.Kind + " (Ctrl+G skeleton)"
+			}
+		}
 		if m.composing {
 			replyLabel = m.theme.sectionTitle.Render(replyLabel + " — typing")
 		} else {
 			replyLabel = m.theme.muted.Render(replyLabel + " — Enter to type")
 		}
 		parts = append(parts, replyLabel)
+		if staged := m.stagedCalls[sel.ID]; len(staged) > 0 {
+			names := make([]string, len(staged))
+			for i, c := range staged {
+				names[i] = c.Name
+			}
+			parts = append(parts, m.theme.lockedBox.Width(innerW).Render(
+				fmt.Sprintf("Tool calls (%d): %s (t to edit)", len(staged), strings.Join(names, ", ")),
+			))
+		}
 		if locked := m.locked[sel.ID]; locked != "" {
 			parts = append(parts, m.theme.lockedBox.Width(innerW).Render("Sent: "+locked))
 		}
@@ -322,14 +342,55 @@ func (m *Model) renderDetailContent(w int) string {
 
 	var b strings.Builder
 	sum := m.detail.Summary
+
+	callNames := map[string]string{}
+	for _, msg := range sum.Messages {
+		for _, tc := range msg.ToolCalls {
+			if tc.ID != "" && tc.Name != "" {
+				callNames[tc.ID] = tc.Name
+			}
+		}
+	}
+
+	choice := openai.ParseToolChoice(sum.ToolChoice)
+	rf := openai.ParseResponseFormat(sum.ResponseFormat)
+	var metaBadges []string
+	if choice.Mode != openai.ToolChoiceAuto {
+		label := "tool_choice: " + choice.Mode
+		if choice.ForcedTool != "" {
+			label = "tool_choice: " + choice.ForcedTool
+		}
+		metaBadges = append(metaBadges, m.theme.keyHint.Render("["+label+"]"))
+	}
+	if rf.Kind != "" {
+		label := "response_format: " + rf.Kind
+		if rf.Name != "" {
+			label += " (" + rf.Name + ")"
+		}
+		metaBadges = append(metaBadges, m.theme.keyHint.Render("["+label+"]"))
+	}
+	if len(metaBadges) > 0 {
+		b.WriteString(strings.Join(metaBadges, "  ") + "\n\n")
+	}
+
 	for _, msg := range sum.Messages {
 		badge := m.theme.roleBadge(msg.Role).Render(msg.Role)
 		if msg.ToolCallID != "" {
+			if fnName := callNames[msg.ToolCallID]; fnName != "" {
+				badge += " " + m.theme.keyHint.Render("<- "+fnName)
+			}
 			badge += " " + m.theme.muted.Render("call="+msg.ToolCallID)
 		}
 		b.WriteString(badge + "\n")
 		if msg.Text != "" {
-			b.WriteString(wrapText(msg.Text, max(16, w-2)) + "\n")
+			text := msg.Text
+			if msg.Role == "tool" || msg.ToolCallID != "" {
+				var buf bytes.Buffer
+				if json.Indent(&buf, []byte(strings.TrimSpace(text)), "", "  ") == nil {
+					text = buf.String()
+				}
+			}
+			b.WriteString(wrapText(text, max(16, w-2)) + "\n")
 		}
 		for _, img := range msg.Images {
 			label := img
@@ -414,10 +475,11 @@ func (m *Model) renderHelpModal() string {
 		m.theme.sectionTitle.Render("HumanGPT TUI Help"),
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
-		"Queue:         j/k move · Enter/i reply · T template · r raw JSON",
-		"               c claim · d discard (503) · x timeout (504) · / filter",
-		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T insert template · Esc exit",
+		"Queue:         j/k move · Enter/i reply · t tool call · G JSON skeleton",
+		"               T template · r raw JSON · c claim · d discard · x timeout · / filter",
+		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T template · Ctrl+G JSON · Esc exit",
 		"               word-chunk mode sends each finished word as you type",
+		"Tool modal:    Enter form · g auto-gen · Ctrl+J raw · Ctrl+E $EDITOR · Ctrl+A +add",
 		"History:       j/k move · R requeue · r raw JSON · / search",
 		"Templates:     n new · e edit · d delete",
 		"Settings:      m toggle mode · +/- chunk delay · n/e/d models",

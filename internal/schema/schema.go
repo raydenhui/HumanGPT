@@ -1,0 +1,860 @@
+// Package schema generates example JSON payloads, extracts form fields, and
+// validates JSON values against JSON Schema definitions used by OpenAI tools
+// and structured outputs.
+package schema
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// Field describes one top-level property of an object JSON Schema.
+type Field struct {
+	Name        string
+	Type        string
+	Description string
+	Required    bool
+	Enum        []any
+	Default     any
+	Example     any
+	Schema      json.RawMessage
+}
+
+func decodeSchema(raw json.RawMessage) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("schema must be a JSON object")
+	}
+	return m, nil
+}
+
+// resolveRef resolves local JSON pointers such as #/$defs/Foo or #/definitions/Foo.
+func resolveRef(root, s map[string]any, depth int) (map[string]any, int) {
+	for depth <= 16 {
+		ref, _ := s["$ref"].(string)
+		if !strings.HasPrefix(ref, "#/") {
+			return s, depth
+		}
+		target := lookupPointer(root, ref[2:])
+		if target == nil {
+			return s, depth
+		}
+		// Merge sibling keys (JSON Schema 2020-12) over the target without
+		// dropping target properties.
+		if len(s) > 1 {
+			merged := make(map[string]any, len(target)+len(s))
+			for k, v := range target {
+				merged[k] = v
+			}
+			for k, v := range s {
+				if k != "$ref" {
+					merged[k] = v
+				}
+			}
+			s = merged
+		} else {
+			s = target
+		}
+		depth++
+	}
+	return s, depth
+}
+
+func lookupPointer(root map[string]any, pointer string) map[string]any {
+	var cur any = root
+	for _, seg := range strings.Split(pointer, "/") {
+		seg = strings.ReplaceAll(strings.ReplaceAll(seg, "~1", "/"), "~0", "~")
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur, ok = m[seg]
+		if !ok {
+			return nil
+		}
+	}
+	m, _ := cur.(map[string]any)
+	return m
+}
+
+func mergeAllOf(root, s map[string]any, depth int) map[string]any {
+	raw, ok := s["allOf"].([]any)
+	if !ok || len(raw) == 0 {
+		return s
+	}
+	out := make(map[string]any, len(s))
+	for k, v := range s {
+		if k != "allOf" {
+			out[k] = v
+		}
+	}
+	props := map[string]any{}
+	if existing, ok := out["properties"].(map[string]any); ok {
+		for k, v := range existing {
+			props[k] = v
+		}
+	}
+	reqSet := map[string]bool{}
+	for _, r := range stringSlice(out["required"]) {
+		reqSet[r] = true
+	}
+	for _, entry := range raw {
+		sub, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		sub, _ = resolveRef(root, sub, depth)
+		sub = mergeAllOf(root, sub, depth+1)
+		if t, ok := sub["type"]; ok && out["type"] == nil {
+			out["type"] = t
+		}
+		if subProps, ok := sub["properties"].(map[string]any); ok {
+			for k, v := range subProps {
+				props[k] = v
+			}
+		}
+		for _, r := range stringSlice(sub["required"]) {
+			reqSet[r] = true
+		}
+	}
+	if len(props) > 0 {
+		out["properties"] = props
+	}
+	if len(reqSet) > 0 {
+		reqs := make([]any, 0, len(reqSet))
+		for r := range reqSet {
+			reqs = append(reqs, r)
+		}
+		out["required"] = reqs
+	}
+	return out
+}
+
+func pickUnionBranch(root, s map[string]any, key string, depth int) map[string]any {
+	raw, ok := s[key].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	var first map[string]any
+	for _, entry := range raw {
+		sub, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		sub, _ = resolveRef(root, sub, depth)
+		if first == nil {
+			first = sub
+		}
+		if primaryType(sub) != "null" {
+			return sub
+		}
+	}
+	return first
+}
+
+func primaryType(s map[string]any) string {
+	switch t := s["type"].(type) {
+	case string:
+		return t
+	case []any:
+		for _, entry := range t {
+			if str, ok := entry.(string); ok && str != "null" {
+				return str
+			}
+		}
+		if len(t) > 0 {
+			if str, ok := t[0].(string); ok {
+				return str
+			}
+		}
+	}
+	if _, ok := s["properties"]; ok {
+		return "object"
+	}
+	if _, ok := s["items"]; ok {
+		return "array"
+	}
+	return ""
+}
+
+// Generate builds an example Go value matching schemaRaw.
+func Generate(schemaRaw json.RawMessage) (any, error) {
+	root, err := decodeSchema(schemaRaw)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return map[string]any{}, nil
+	}
+	return generateValue(root, root, "", 0), nil
+}
+
+// GenerateJSON builds an example JSON string matching schemaRaw.
+func GenerateJSON(schemaRaw json.RawMessage, indent bool) (string, error) {
+	val, err := Generate(schemaRaw)
+	if err != nil {
+		return "", err
+	}
+	var b []byte
+	if indent {
+		b, err = json.MarshalIndent(val, "", "  ")
+	} else {
+		b, err = json.Marshal(val)
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func generateValue(root, s map[string]any, propName string, depth int) any {
+	if depth > 16 || s == nil {
+		return nil
+	}
+	s, depth = resolveRef(root, s, depth)
+	if depth > 16 {
+		return nil
+	}
+	s = mergeAllOf(root, s, depth)
+
+	if v, ok := s["const"]; ok {
+		return v
+	}
+	if v, ok := s["default"]; ok {
+		return v
+	}
+	if ex, ok := s["examples"].([]any); ok && len(ex) > 0 {
+		return ex[0]
+	}
+	if en, ok := s["enum"].([]any); ok && len(en) > 0 {
+		return en[0]
+	}
+
+	for _, key := range []string{"anyOf", "oneOf"} {
+		if branch := pickUnionBranch(root, s, key, depth+1); branch != nil {
+			return generateValue(root, branch, propName, depth+1)
+		}
+	}
+
+	switch primaryType(s) {
+	case "object":
+		props, _ := s["properties"].(map[string]any)
+		out := make(map[string]any, len(props))
+		keys := make([]string, 0, len(props))
+		for k := range props {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			sub, _ := props[k].(map[string]any)
+			out[k] = generateValue(root, sub, k, depth+1)
+		}
+		return out
+	case "array":
+		n := 1
+		if minItems, ok := asInt(s["minItems"]); ok && minItems > n {
+			n = minItems
+		}
+		if maxItems, ok := asInt(s["maxItems"]); ok && maxItems < n {
+			n = maxItems
+		}
+		itemsSchema, _ := s["items"].(map[string]any)
+		out := make([]any, 0, n)
+		for i := 0; i < n; i++ {
+			if itemsSchema == nil {
+				out = append(out, "example")
+			} else {
+				out = append(out, generateValue(root, itemsSchema, propName, depth+1))
+			}
+		}
+		return out
+	case "integer":
+		return generateInteger(s)
+	case "number":
+		return generateNumber(s)
+	case "boolean":
+		return true
+	case "null":
+		return nil
+	case "string":
+		return generateString(s, propName)
+	default:
+		return map[string]any{}
+	}
+}
+
+func generateString(s map[string]any, propName string) string {
+	val := "example"
+	format, _ := s["format"].(string)
+	switch strings.ToLower(format) {
+	case "email":
+		val = "user@example.com"
+	case "uri", "url":
+		val = "https://example.com"
+	case "date":
+		val = "2026-01-15"
+	case "date-time":
+		val = "2026-01-15T12:00:00Z"
+	case "uuid":
+		val = "00000000-0000-4000-8000-000000000001"
+	case "ipv4":
+		val = "192.0.2.1"
+	default:
+		switch strings.ToLower(propName) {
+		case "city":
+			val = "Paris"
+		case "email":
+			val = "user@example.com"
+		case "url", "uri":
+			val = "https://example.com"
+		case "date":
+			val = "2026-01-15"
+		case "query", "q":
+			val = "example query"
+		case "id":
+			val = "id_123"
+		case "unit":
+			val = "celsius"
+		}
+	}
+	if minLen, ok := asInt(s["minLength"]); ok && utf8.RuneCountInString(val) < minLen {
+		val += strings.Repeat("x", minLen-utf8.RuneCountInString(val))
+	}
+	if maxLen, ok := asInt(s["maxLength"]); ok && maxLen >= 0 && utf8.RuneCountInString(val) > maxLen {
+		r := []rune(val)
+		val = string(r[:maxLen])
+	}
+	return val
+}
+
+func generateInteger(s map[string]any) int64 {
+	val := int64(1)
+	if minV, ok := asFloat(s["minimum"]); ok {
+		ceil := int64(math.Ceil(minV))
+		if val < ceil {
+			val = ceil
+		}
+	}
+	if exMin, ok := asFloat(s["exclusiveMinimum"]); ok {
+		need := int64(math.Floor(exMin)) + 1
+		if val < need {
+			val = need
+		}
+	}
+	if maxV, ok := asFloat(s["maximum"]); ok {
+		floor := int64(math.Floor(maxV))
+		if val > floor {
+			val = floor
+		}
+	}
+	if exMax, ok := asFloat(s["exclusiveMaximum"]); ok {
+		limit := int64(math.Ceil(exMax)) - 1
+		if val > limit {
+			val = limit
+		}
+	}
+	return val
+}
+
+func generateNumber(s map[string]any) float64 {
+	val := 1.0
+	if minV, ok := asFloat(s["minimum"]); ok && val < minV {
+		val = minV
+	}
+	if exMin, ok := asFloat(s["exclusiveMinimum"]); ok && val <= exMin {
+		val = exMin + 0.5
+	}
+	if maxV, ok := asFloat(s["maximum"]); ok && val > maxV {
+		val = maxV
+	}
+	if exMax, ok := asFloat(s["exclusiveMaximum"]); ok && val >= exMax {
+		val = exMax - 0.5
+	}
+	return val
+}
+
+// Validate checks valueRaw (a JSON document string) against schemaRaw and
+// returns concise validation errors, or nil when valid.
+func Validate(schemaRaw json.RawMessage, valueRaw string) []string {
+	dec := json.NewDecoder(strings.NewReader(strings.TrimSpace(valueRaw)))
+	dec.UseNumber()
+	var val any
+	if err := dec.Decode(&val); err != nil {
+		return []string{fmt.Sprintf("invalid JSON: %v", err)}
+	}
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return []string{"invalid JSON: trailing data"}
+	}
+
+	root, err := decodeSchema(schemaRaw)
+	if err != nil {
+		return []string{fmt.Sprintf("invalid schema: %v", err)}
+	}
+	if len(root) == 0 {
+		return nil
+	}
+	return validateValue(root, root, val, "", 0)
+}
+
+func validateValue(root, s map[string]any, val any, path string, depth int) []string {
+	if depth > 16 || len(s) == 0 {
+		return nil
+	}
+	s, depth = resolveRef(root, s, depth)
+	if depth > 16 || len(s) == 0 {
+		return nil
+	}
+
+	label := path
+	if label == "" {
+		label = "value"
+	}
+
+	var errs []string
+	if rawAll, ok := s["allOf"].([]any); ok {
+		for _, entry := range rawAll {
+			if sub, ok := entry.(map[string]any); ok {
+				errs = append(errs, validateValue(root, sub, val, path, depth+1)...)
+			}
+		}
+	}
+	if rawAny, ok := s["anyOf"].([]any); ok && len(rawAny) > 0 {
+		matched := false
+		for _, entry := range rawAny {
+			if sub, ok := entry.(map[string]any); ok {
+				if len(validateValue(root, sub, val, path, depth+1)) == 0 {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			errs = append(errs, fmt.Sprintf("%s: does not match any allowed schema", label))
+		}
+	}
+	if rawOne, ok := s["oneOf"].([]any); ok && len(rawOne) > 0 {
+		matches := 0
+		for _, entry := range rawOne {
+			if sub, ok := entry.(map[string]any); ok {
+				if len(validateValue(root, sub, val, path, depth+1)) == 0 {
+					matches++
+				}
+			}
+		}
+		if matches != 1 {
+			errs = append(errs, fmt.Sprintf("%s: must match exactly one schema (matched %d)", label, matches))
+		}
+	}
+
+	if wantConst, ok := s["const"]; ok {
+		if !jsonEqual(val, wantConst) {
+			errs = append(errs, fmt.Sprintf("%s: must equal %v", label, wantConst))
+		}
+	}
+	if rawEnum, ok := s["enum"].([]any); ok && len(rawEnum) > 0 {
+		matched := false
+		for _, opt := range rawEnum {
+			if jsonEqual(val, opt) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			errs = append(errs, fmt.Sprintf("%s: must be one of %v", label, rawEnum))
+		}
+	}
+
+	if allowed := allowedTypes(s["type"]); len(allowed) > 0 {
+		if !matchesAnyType(val, allowed) {
+			errs = append(errs, fmt.Sprintf("%s: must be %s", label, strings.Join(allowed, " or ")))
+			return errs
+		}
+	}
+
+	switch v := val.(type) {
+	case map[string]any:
+		errs = append(errs, validateObject(root, s, v, path, depth)...)
+	case []any:
+		errs = append(errs, validateArray(root, s, v, path, depth)...)
+	case string:
+		errs = append(errs, validateString(s, v, label)...)
+	case json.Number:
+		errs = append(errs, validateNumber(s, v, label)...)
+	case float64:
+		errs = append(errs, validateNumber(s, json.Number(strconv.FormatFloat(v, 'f', -1, 64)), label)...)
+	}
+	return errs
+}
+
+func validateObject(root, s map[string]any, obj map[string]any, path string, depth int) []string {
+	var errs []string
+	props, _ := s["properties"].(map[string]any)
+	for _, req := range stringSlice(s["required"]) {
+		if _, ok := obj[req]; !ok {
+			errs = append(errs, fmt.Sprintf("%s: required field missing", joinPath(path, req)))
+		}
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		p := joinPath(path, k)
+		if sub, ok := props[k].(map[string]any); ok {
+			errs = append(errs, validateValue(root, sub, obj[k], p, depth+1)...)
+			continue
+		}
+		switch add := s["additionalProperties"].(type) {
+		case bool:
+			if !add {
+				errs = append(errs, fmt.Sprintf("%s: unexpected field", p))
+			}
+		case map[string]any:
+			errs = append(errs, validateValue(root, add, obj[k], p, depth+1)...)
+		}
+	}
+	return errs
+}
+
+func validateArray(root, s map[string]any, arr []any, path string, depth int) []string {
+	label := path
+	if label == "" {
+		label = "value"
+	}
+	var errs []string
+	if minItems, ok := asInt(s["minItems"]); ok && len(arr) < minItems {
+		errs = append(errs, fmt.Sprintf("%s: needs at least %d item(s)", label, minItems))
+	}
+	if maxItems, ok := asInt(s["maxItems"]); ok && len(arr) > maxItems {
+		errs = append(errs, fmt.Sprintf("%s: allows at most %d item(s)", label, maxItems))
+	}
+	if items, ok := s["items"].(map[string]any); ok {
+		for i, elem := range arr {
+			errs = append(errs, validateValue(root, items, elem, fmt.Sprintf("%s[%d]", label, i), depth+1)...)
+		}
+	}
+	return errs
+}
+
+func validateString(s map[string]any, str, label string) []string {
+	var errs []string
+	n := utf8.RuneCountInString(str)
+	if minLen, ok := asInt(s["minLength"]); ok && n < minLen {
+		errs = append(errs, fmt.Sprintf("%s: must be at least %d character(s)", label, minLen))
+	}
+	if maxLen, ok := asInt(s["maxLength"]); ok && n > maxLen {
+		errs = append(errs, fmt.Sprintf("%s: must be at most %d character(s)", label, maxLen))
+	}
+	if pat, ok := s["pattern"].(string); ok && pat != "" {
+		re, err := regexp.Compile(pat)
+		if err == nil && !re.MatchString(str) {
+			errs = append(errs, fmt.Sprintf("%s: does not match pattern %q", label, pat))
+		}
+	}
+	return errs
+}
+
+func validateNumber(s map[string]any, num json.Number, label string) []string {
+	f, err := num.Float64()
+	if err != nil {
+		return []string{fmt.Sprintf("%s: invalid number", label)}
+	}
+	var errs []string
+	if minV, ok := asFloat(s["minimum"]); ok && f < minV {
+		errs = append(errs, fmt.Sprintf("%s: must be >= %v", label, minV))
+	}
+	if exMin, ok := asFloat(s["exclusiveMinimum"]); ok && f <= exMin {
+		errs = append(errs, fmt.Sprintf("%s: must be > %v", label, exMin))
+	}
+	if maxV, ok := asFloat(s["maximum"]); ok && f > maxV {
+		errs = append(errs, fmt.Sprintf("%s: must be <= %v", label, maxV))
+	}
+	if exMax, ok := asFloat(s["exclusiveMaximum"]); ok && f >= exMax {
+		errs = append(errs, fmt.Sprintf("%s: must be < %v", label, exMax))
+	}
+	return errs
+}
+
+func allowedTypes(raw any) []string {
+	switch t := raw.(type) {
+	case string:
+		return []string{t}
+	case []any:
+		return stringSlice(t)
+	}
+	return nil
+}
+
+func matchesAnyType(val any, allowed []string) bool {
+	for _, t := range allowed {
+		switch t {
+		case "null":
+			if val == nil {
+				return true
+			}
+		case "boolean":
+			if _, ok := val.(bool); ok {
+				return true
+			}
+		case "string":
+			if _, ok := val.(string); ok {
+				return true
+			}
+		case "object":
+			if _, ok := val.(map[string]any); ok {
+				return true
+			}
+		case "array":
+			if _, ok := val.([]any); ok {
+				return true
+			}
+		case "number":
+			if _, ok := val.(json.Number); ok {
+				return true
+			}
+			if _, ok := val.(float64); ok {
+				return true
+			}
+		case "integer":
+			if n, ok := val.(json.Number); ok {
+				if _, err := n.Int64(); err == nil {
+					return true
+				}
+				if f, err := n.Float64(); err == nil && math.Trunc(f) == f {
+					return true
+				}
+			}
+			if f, ok := val.(float64); ok && math.Trunc(f) == f {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func jsonEqual(a, b any) bool {
+	if na, ok := toFloat(a); ok {
+		if nb, ok := toFloat(b); ok {
+			return na == nb
+		}
+		return false
+	}
+	ba, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return bytes.Equal(ba, bb)
+}
+
+func toFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case float64:
+		return x, true
+	case int64:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	}
+	return 0, false
+}
+
+func asFloat(v any) (float64, bool) {
+	return toFloat(v)
+}
+
+func asInt(v any) (int, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		i, err := x.Int64()
+		return int(i), err == nil
+	case float64:
+		return int(x), true
+	case int:
+		return x, true
+	}
+	return 0, false
+}
+
+func stringSlice(v any) []string {
+	raw, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		if s, ok := entry.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func joinPath(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+	return prefix + "." + key
+}
+
+// Fields extracts top-level object properties from schemaRaw, sorted with
+// required fields first and then alphabetically by name.
+func Fields(schemaRaw json.RawMessage) []Field {
+	root, err := decodeSchema(schemaRaw)
+	if err != nil || len(root) == 0 {
+		return nil
+	}
+	s, _ := resolveRef(root, root, 0)
+	s = mergeAllOf(root, s, 0)
+	props, ok := s["properties"].(map[string]any)
+	if !ok || len(props) == 0 {
+		return nil
+	}
+	reqSet := map[string]bool{}
+	for _, r := range stringSlice(s["required"]) {
+		reqSet[r] = true
+	}
+
+	out := make([]Field, 0, len(props))
+	for name, rawProp := range props {
+		prop, ok := rawProp.(map[string]any)
+		if !ok {
+			continue
+		}
+		prop, _ = resolveRef(root, prop, 0)
+		prop = mergeAllOf(root, prop, 0)
+		f := Field{
+			Name:     name,
+			Type:     primaryType(prop),
+			Required: reqSet[name],
+			Default:  prop["default"],
+		}
+		f.Description, _ = prop["description"].(string)
+		if en, ok := prop["enum"].([]any); ok {
+			f.Enum = en
+		}
+		if ex, ok := prop["examples"].([]any); ok && len(ex) > 0 {
+			f.Example = ex[0]
+		}
+		f.Schema, _ = json.Marshal(prop)
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Required != out[j].Required {
+			return out[i].Required
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// FormatFieldValue formats a generated or default field value as text for a
+// single-line form input.
+func FormatFieldValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return x
+	case bool:
+		return strconv.FormatBool(x)
+	case json.Number:
+		return x.String()
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return strconv.FormatFloat(x, 'g', -1, 64)
+	default:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+}
+
+// BuildObject converts form input values according to fields and encodes a
+// compact JSON object string.
+func BuildObject(fields []Field, values map[string]string) (string, error) {
+	obj := make(map[string]any, len(fields))
+	for _, f := range fields {
+		raw, present := values[f.Name]
+		if !present {
+			continue
+		}
+		trimmed := strings.TrimSpace(raw)
+		isEmpty := raw == ""
+		if f.Type != "string" && f.Type != "" {
+			isEmpty = trimmed == ""
+		}
+		if isEmpty {
+			if f.Required && (f.Type == "string" || f.Type == "") {
+				obj[f.Name] = ""
+			}
+			continue
+		}
+
+		switch f.Type {
+		case "boolean":
+			b, err := strconv.ParseBool(trimmed)
+			if err != nil {
+				return "", fmt.Errorf("%s: must be true or false", f.Name)
+			}
+			obj[f.Name] = b
+		case "integer":
+			n, err := strconv.ParseInt(trimmed, 10, 64)
+			if err != nil {
+				return "", fmt.Errorf("%s: must be an integer", f.Name)
+			}
+			obj[f.Name] = n
+		case "number":
+			v, err := strconv.ParseFloat(trimmed, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+				return "", fmt.Errorf("%s: must be a number", f.Name)
+			}
+			obj[f.Name] = v
+		case "object", "array":
+			dec := json.NewDecoder(strings.NewReader(trimmed))
+			dec.UseNumber()
+			var parsed any
+			if err := dec.Decode(&parsed); err != nil {
+				return "", fmt.Errorf("%s: invalid JSON (%v)", f.Name, err)
+			}
+			obj[f.Name] = parsed
+		case "null":
+			if trimmed != "null" {
+				return "", fmt.Errorf("%s: must be null", f.Name)
+			}
+			obj[f.Name] = nil
+		default:
+			obj[f.Name] = raw
+		}
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
