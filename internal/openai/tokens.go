@@ -37,22 +37,52 @@ func countParts(parts []any) int {
 			if s, ok := part["text"].(string); ok {
 				total += Tokens(s)
 			}
-		case "image_url", "input_image":
+		case "image_url", "input_image", "image":
 			total += imageCost(imageURL(part))
 		}
 	}
 	return total
 }
 
-// imageURL reads the URL of an image part in either shape:
-// {"image_url": "..."} or {"image_url": {"url": "..."}}.
+// imageURL reads the URL or inline data URI of an image part across OpenAI
+// chat/responses shapes ("image_url", "input_image") and Anthropic/generic
+// ("image") shapes.
 func imageURL(part map[string]any) string {
 	switch v := part["image_url"].(type) {
 	case string:
 		return v
 	case map[string]any:
-		s, _ := v["url"].(string)
-		return s
+		if s, _ := v["url"].(string); s != "" {
+			return s
+		}
+	}
+	if src, ok := part["source"].(map[string]any); ok {
+		if typ, _ := src["type"].(string); typ == "base64" {
+			data, _ := src["data"].(string)
+			if data != "" {
+				mediaType, _ := src["media_type"].(string)
+				if mediaType == "" {
+					mediaType = "image/png"
+				}
+				return "data:" + mediaType + ";base64," + data
+			}
+		}
+		if u, _ := src["url"].(string); u != "" {
+			return u
+		}
+	}
+	if u, _ := part["url"].(string); u != "" {
+		return u
+	}
+	if data, _ := part["data"].(string); data != "" {
+		mime, _ := part["mimeType"].(string)
+		if mime == "" {
+			mime, _ = part["mime_type"].(string)
+		}
+		if mime == "" {
+			mime = "image/png"
+		}
+		return "data:" + mime + ";base64," + data
 	}
 	return ""
 }
@@ -108,8 +138,11 @@ func countInputItems(items []any) int {
 		case []any:
 			total += countParts(c)
 		}
-		if out, ok := item["output"].(string); ok {
-			total += Tokens(out)
+		switch o := item["output"].(type) {
+		case string:
+			total += Tokens(o)
+		case []any:
+			total += countParts(o)
 		}
 		if args, ok := item["arguments"].(string); ok {
 			total += Tokens(args)

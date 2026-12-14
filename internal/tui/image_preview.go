@@ -11,24 +11,53 @@ import (
 	_ "image/png"
 	"os"
 	"strings"
+
+	_ "golang.org/x/image/webp"
 )
 
-// DecodeDataURI decodes a local base64 data:image/... URI without making network requests.
-func DecodeDataURI(dataURI string) (ext string, raw []byte, img image.Image, err error) {
+// ParseDataURI extracts the safe file extension and raw bytes of a base64
+// data:image/... URI without calling image.Decode or making network requests.
+func ParseDataURI(dataURI string) (ext string, raw []byte, err error) {
 	if !strings.HasPrefix(dataURI, "data:image/") {
-		return "", nil, nil, errors.New("not an inline data:image URI")
+		return "", nil, errors.New("not an inline data:image URI")
 	}
 	rest := strings.TrimPrefix(dataURI, "data:image/")
 	semi := strings.IndexByte(rest, ';')
 	comma := strings.IndexByte(rest, ',')
 	if semi <= 0 || comma < semi || !strings.Contains(rest[semi:comma], "base64") {
-		return "", nil, nil, errors.New("unsupported data URI encoding")
+		return "", nil, errors.New("unsupported data URI encoding")
 	}
-	ext = strings.ToLower(strings.TrimSpace(rest[:semi]))
-	if ext == "jpeg" {
+	subtype := strings.ToLower(strings.TrimSpace(rest[:semi]))
+	switch subtype {
+	case "jpeg":
 		ext = "jpg"
+	case "svg+xml":
+		ext = "svg"
+	default:
+		ext = strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				return r
+			}
+			return -1
+		}, subtype)
+		if ext == "" {
+			ext = "bin"
+		}
 	}
-	raw, err = base64.StdEncoding.DecodeString(strings.TrimSpace(rest[comma+1:]))
+	payload := strings.TrimSpace(rest[comma+1:])
+	raw, err = base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(payload, "="))
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return ext, raw, nil
+}
+
+// DecodeDataURI decodes a local base64 data:image/... URI without making network requests.
+func DecodeDataURI(dataURI string) (ext string, raw []byte, img image.Image, err error) {
+	ext, raw, err = ParseDataURI(dataURI)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -37,6 +66,39 @@ func DecodeDataURI(dataURI string) (ext string, raw []byte, img image.Image, err
 		return "", nil, nil, err
 	}
 	return ext, raw, img, nil
+}
+
+func sampleBoxRGB(img image.Image, b image.Rectangle, sx0, sx1, sy0, sy1 int) (uint8, uint8, uint8) {
+	sx0 = max(b.Min.X, sx0)
+	sx1 = min(b.Max.X, sx1)
+	if sx1 <= sx0 {
+		sx1 = min(b.Max.X, sx0+1)
+	}
+	sy0 = max(b.Min.Y, sy0)
+	sy1 = min(b.Max.Y, sy1)
+	if sy1 <= sy0 {
+		sy1 = min(b.Max.Y, sy0+1)
+	}
+	stepX := max(1, (sx1-sx0)/8)
+	stepY := max(1, (sy1-sy0)/8)
+
+	// Composite premultiplied alpha onto dark slate (#111827 -> 17, 24, 39).
+	const bgR, bgG, bgB uint64 = 17 * 257, 24 * 257, 39 * 257
+	var sumR, sumG, sumB, count uint64
+	for y := sy0; y < sy1; y += stepY {
+		for x := sx0; x < sx1; x += stepX {
+			r, g, bl, a := img.At(x, y).RGBA()
+			invA := uint64(65535 - a)
+			sumR += uint64(r) + (bgR*invA)/65535
+			sumG += uint64(g) + (bgG*invA)/65535
+			sumB += uint64(bl) + (bgB*invA)/65535
+			count++
+		}
+	}
+	if count == 0 {
+		return 17, 24, 39
+	}
+	return uint8((sumR / count) >> 8), uint8((sumG / count) >> 8), uint8((sumB / count) >> 8)
 }
 
 // RenderInlineImagePreview turns an inline image data URI into a compact
@@ -64,23 +126,30 @@ func RenderInlineImagePreview(dataURI string, maxCols, maxRows int) (preview, me
 		targetH = 2
 	}
 	if targetH%2 != 0 {
-		targetH++
+		if targetH < maxRows*2 {
+			targetH++
+		} else if targetH > 2 {
+			targetH--
+		}
 	}
 
 	var out strings.Builder
 	for y := 0; y < targetH; y += 2 {
 		out.WriteString("  ")
-		syTop := b.Min.Y + (y*srcH)/targetH
-		syBot := b.Min.Y + ((y+1)*srcH)/targetH
-		if syBot >= b.Max.Y {
-			syBot = b.Max.Y - 1
+		sy0Top := b.Min.Y + (y*srcH)/targetH
+		sy1Top := b.Min.Y + ((y+1)*srcH)/targetH
+		sy0Bot := sy1Top
+		sy1Bot := b.Min.Y + ((y+2)*srcH)/targetH
+		if y+1 >= targetH {
+			sy0Bot, sy1Bot = sy0Top, sy1Top
 		}
 		for x := 0; x < targetW; x++ {
-			sx := b.Min.X + (x*srcW)/targetW
-			r1, g1, b1, _ := img.At(sx, syTop).RGBA()
-			r2, g2, b2, _ := img.At(sx, syBot).RGBA()
+			sx0 := b.Min.X + (x*srcW)/targetW
+			sx1 := b.Min.X + ((x+1)*srcW)/targetW
+			r1, g1, b1 := sampleBoxRGB(img, b, sx0, sx1, sy0Top, sy1Top)
+			r2, g2, b2 := sampleBoxRGB(img, b, sx0, sx1, sy0Bot, sy1Bot)
 			fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm▀",
-				r1>>8, g1>>8, b1>>8, r2>>8, g2>>8, b2>>8)
+				r1, g1, b1, r2, g2, b2)
 		}
 		out.WriteString("\x1b[0m\n")
 	}
@@ -89,7 +158,7 @@ func RenderInlineImagePreview(dataURI string, maxCols, maxRows int) (preview, me
 
 // SaveInlineImageTemp writes a data:image URI to a temporary file for external viewing.
 func SaveInlineImageTemp(dataURI string) (string, error) {
-	ext, raw, _, err := DecodeDataURI(dataURI)
+	ext, raw, err := ParseDataURI(dataURI)
 	if err != nil {
 		return "", err
 	}

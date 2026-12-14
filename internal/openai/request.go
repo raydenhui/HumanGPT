@@ -298,7 +298,16 @@ func ParseResponses(raw []byte) (*Request, *APIError) {
 		case "function_call_output":
 			out := Message{Role: "tool"}
 			out.ToolCallID, _ = item["call_id"].(string)
-			out.Text, _ = item["output"].(string)
+			switch o := item["output"].(type) {
+			case string:
+				out.Text = o
+			case []any:
+				text, images, err := readParts(o, i)
+				if err != nil {
+					return nil, err
+				}
+				out.Text, out.Images = text, images
+			}
 			sum.Messages = append(sum.Messages, out)
 		default:
 			// Unknown item types are kept in the body but not shown.
@@ -343,7 +352,7 @@ func readParts(parts []any, index int) (string, []string, *APIError) {
 				return "", nil, InvalidRequest("messages.%d.content.%d.text: field required", index, j)
 			}
 			texts = append(texts, s)
-		case "image_url", "input_image":
+		case "image_url", "input_image", "image":
 			url := imageURL(part)
 			if url == "" {
 				return "", nil, InvalidRequest("messages.%d.content.%d.image_url: field required", index, j)

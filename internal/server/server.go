@@ -326,15 +326,57 @@ func (s *Server) settings() Settings {
 
 // ---------------------------------------------------------------- models
 
+// ModelArchitecture describes model input/output modalities in OpenAI/vLLM catalogs.
+type ModelArchitecture struct {
+	InputModalities  []string `json:"input_modalities"`
+	OutputModalities []string `json:"output_modalities"`
+}
+
+// ModelCapabilities advertises optional model capabilities for client discovery.
+type ModelCapabilities struct {
+	Vision    bool `json:"vision"`
+	ToolUse   bool `json:"tool_use"`
+	Streaming bool `json:"streaming"`
+}
+
 // ModelEntry is one item of the merged model catalog.
 type ModelEntry struct {
-	ID          string `json:"id"`
-	Object      string `json:"object"`
-	Created     int64  `json:"created"`
-	OwnedBy     string `json:"owned_by"`
-	Description string `json:"description,omitempty"`
-	Pricing     any    `json:"pricing,omitempty"`
-	Source      string `json:"-"`
+	ID              string             `json:"id"`
+	Object          string             `json:"object"`
+	Created         int64              `json:"created"`
+	OwnedBy         string             `json:"owned_by"`
+	Description     string             `json:"description,omitempty"`
+	Pricing         any                `json:"pricing,omitempty"`
+	MaxModelLen     int                `json:"max_model_len,omitempty"`
+	ContextLength   int                `json:"context_length,omitempty"`
+	InputModalities []string           `json:"input_modalities,omitempty"`
+	Architecture    *ModelArchitecture `json:"architecture,omitempty"`
+	Capabilities    *ModelCapabilities `json:"capabilities,omitempty"`
+	SupportsVision  bool               `json:"supports_vision,omitempty"`
+	Source          string             `json:"-"`
+}
+
+func defaultModelEntry(id string, created int64, ownedBy, source string) ModelEntry {
+	return ModelEntry{
+		ID:              id,
+		Object:          "model",
+		Created:         created,
+		OwnedBy:         ownedBy,
+		MaxModelLen:     128000,
+		ContextLength:   128000,
+		InputModalities: []string{"text", "image"},
+		Architecture: &ModelArchitecture{
+			InputModalities:  []string{"text", "image"},
+			OutputModalities: []string{"text"},
+		},
+		Capabilities: &ModelCapabilities{
+			Vision:    true,
+			ToolUse:   true,
+			Streaming: true,
+		},
+		SupportsVision: true,
+		Source:         source,
+	}
 }
 
 // Catalog merges the configured models with the ones added or described in
@@ -348,14 +390,14 @@ func (s *Server) Catalog() []ModelEntry {
 	index := map[string]int{}
 	for _, m := range base {
 		index[m.ID] = len(out)
-		out = append(out, ModelEntry{ID: m.ID, Object: "model", Created: m.Created, OwnedBy: m.OwnedBy, Source: "config"})
+		out = append(out, defaultModelEntry(m.ID, m.Created, m.OwnedBy, "config"))
 	}
 	metas, _ := s.store.ListModelMeta()
 	for _, meta := range metas {
 		i, ok := index[meta.ID]
 		if !ok {
 			i = len(out)
-			out = append(out, ModelEntry{ID: meta.ID, Object: "model", Created: 1715367049, OwnedBy: "humangpt", Source: "store"})
+			out = append(out, defaultModelEntry(meta.ID, 1715367049, "humangpt", "store"))
 		}
 		out[i].Description = meta.Description
 		if meta.Pricing != "" {

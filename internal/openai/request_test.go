@@ -213,3 +213,45 @@ func TestValidModeAcceptsCharChunk(t *testing.T) {
 		t.Fatalf("StreamMode=%q, want char-chunk", req.StreamMode)
 	}
 }
+
+func TestParseVisionImageVariantsAndResponsesToolOutputImage(t *testing.T) {
+	chatReq := mustChat(t, `{
+		"model":"human-gpt",
+		"messages":[{
+			"role":"user",
+			"content":[
+				{"type":"text","text":"Check images"},
+				{"type":"image","source":{"type":"base64","media_type":"image/webp","data":"AAAA"}},
+				{"type":"image","url":"https://example.com/pic.jpg"}
+			]
+		}]
+	}`)
+	if chatReq.Summary.Images != 2 {
+		t.Fatalf("chat images=%d, want 2", chatReq.Summary.Images)
+	}
+	gotImgs := chatReq.Summary.Messages[0].Images
+	if len(gotImgs) != 2 || gotImgs[0] != "data:image/webp;base64,AAAA" || gotImgs[1] != "https://example.com/pic.jpg" {
+		t.Fatalf("unexpected chat images: %+v", gotImgs)
+	}
+
+	respBody := `{
+		"model":"human-gpt",
+		"input":[
+			{"type":"function_call_output","call_id":"call_1","output":[
+				{"type":"input_text","text":"Screenshot attached"},
+				{"type":"input_image","image_url":"data:image/png;base64,BBBB"}
+			]}
+		]
+	}`
+	respReq, err := ParseResponses([]byte(respBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if respReq.Summary.Images != 1 || len(respReq.Summary.Messages) != 1 {
+		t.Fatalf("unexpected responses summary: %+v", respReq.Summary)
+	}
+	msg := respReq.Summary.Messages[0]
+	if msg.Role != "tool" || msg.Text != "Screenshot attached" || len(msg.Images) != 1 || msg.Images[0] != "data:image/png;base64,BBBB" {
+		t.Fatalf("unexpected tool output message: %+v", msg)
+	}
+}

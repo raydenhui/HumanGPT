@@ -48,3 +48,33 @@ func TestRenderInlineImagePreviewAndSaveTemp(t *testing.T) {
 		t.Fatalf("unexpected temp path: %q", path)
 	}
 }
+
+func TestParseDataURIAndAlphaCompositedPreview(t *testing.T) {
+	// Non-Go-decoded image formats (like SVG) can still be saved for external viewers.
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"></svg>`
+	svgURI := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg))
+	ext, raw, err := ParseDataURI(svgURI)
+	if err != nil || ext != "svg" || string(raw) != svg {
+		t.Fatalf("ParseDataURI svg ext=%q err=%v", ext, err)
+	}
+	svgPath, err := SaveInlineImageTemp(svgURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(svgPath)
+	if !strings.HasSuffix(svgPath, ".svg") {
+		t.Fatalf("expected .svg temp file, got %q", svgPath)
+	}
+
+	// Transparent PNG composites cleanly onto dark slate (17, 24, 39) during area sampling.
+	trans := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, trans); err != nil {
+		t.Fatal(err)
+	}
+	transURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	preview, meta, ok := RenderInlineImagePreview(transURI, 4, 2)
+	if !ok || meta != "png 8x8" || !strings.Contains(preview, "17;24;39") {
+		t.Fatalf("expected alpha composite onto 17;24;39, ok=%v meta=%q preview=%q", ok, meta, preview)
+	}
+}

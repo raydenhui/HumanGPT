@@ -86,7 +86,8 @@ and future requests:
 | Queue | `e` | Open error and edge-case menu (`1`-`8` presets, or `9` for custom HTTP status / stream delay) |
 | Queue | `a` | Accept the current rule suggestion into the reply box (or inject suggested error) |
 | Queue | `y` | Copy request detail or raw JSON to clipboard |
-| Queue | `o` | Open inline `data:` or HTTP image in external viewer |
+| Queue | `v` | Open Image Viewer modal (`←`/`→` switch images, `o` open externally) |
+| Queue | `o` | Open inline `data:` (PNG, JPEG, GIF, WebP, SVG) or HTTP image in external viewer |
 | Queue | `G` | Generate JSON skeleton for `response_format` |
 | Queue | `T` | Open template picker |
 | Queue | `r` | Toggle raw request JSON |
@@ -108,7 +109,7 @@ and future requests:
 | Tool form | `Ctrl+A` / `Ctrl+S` | Stage call and add another / stage and send |
 | History | `E` | Export answered request as YAML rule or replay fixture |
 | History | `f` | Resend request back into the live queue |
-| History | `y` / `o` | Copy detail or JSON to clipboard / open image in external viewer |
+| History | `y` / `v` / `o` | Copy detail / open Image Viewer modal / open image in external viewer |
 | History | `R` | Return finished request to queue |
 | Templates | `n`, `e` / `Enter`, `d` | New, edit, or delete template |
 | Settings | `m` / `Space` / `Enter` | Cycle stream mode (`word-chunk` → `char-chunk` → `once`) |

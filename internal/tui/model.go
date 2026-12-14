@@ -111,21 +111,23 @@ type Model struct {
 	tplBodyInput textarea.Model
 	tplFocusBody bool
 
-	settings       client.Settings
-	models         []client.ModelEntry
-	settingsIdx    int
-	modelEditing   bool
-	modelAdding    bool
-	modelIDInput   textinput.Model
-	modelDescInput textinput.Model
-	modelFocusDesc bool
-	apiKeyEditing  bool
-	apiKeyInput    textinput.Model
-	showAPIKey     bool
-	timeoutEditing bool
-	timeoutInput   textinput.Model
-	snippetOpen    bool
-	exportOpen     bool
+	settings        client.Settings
+	models          []client.ModelEntry
+	settingsIdx     int
+	modelEditing    bool
+	modelAdding     bool
+	modelIDInput    textinput.Model
+	modelDescInput  textinput.Model
+	modelFocusDesc  bool
+	apiKeyEditing   bool
+	apiKeyInput     textinput.Model
+	showAPIKey      bool
+	timeoutEditing  bool
+	timeoutInput    textinput.Model
+	snippetOpen     bool
+	exportOpen      bool
+	imageViewerOpen bool
+	imageViewerIdx  int
 
 	showHelp   bool
 	toast      string
@@ -735,6 +737,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.exportOpen {
 		return m.handleExportModalKey(msg)
 	}
+	if m.imageViewerOpen {
+		return m.handleImageViewerKey(msg)
+	}
 	if m.filtering {
 		return m.handleFilterKey(msg)
 	}
@@ -781,6 +786,7 @@ func (m *Model) switchTab(tab int) tea.Cmd {
 	m.activeTab = tab
 	m.composing = false
 	m.detailFocus = false
+	m.imageViewerOpen = false
 	m.composer.Blur()
 	m.detail = nil
 	m.detailID = ""
@@ -801,7 +807,7 @@ func (m *Model) switchTab(tab int) tea.Cmd {
 func (m *Model) hasModalOpen() bool {
 	return m.showHelp || m.errorModal.open || m.toolModal.open ||
 		m.tplPicking || m.tplEditing || m.modelEditing ||
-		m.apiKeyEditing || m.timeoutEditing || m.snippetOpen || m.exportOpen
+		m.apiKeyEditing || m.timeoutEditing || m.snippetOpen || m.exportOpen || m.imageViewerOpen
 }
 
 func (m *Model) handleDetailScrollKey(msg tea.KeyMsg) bool {
@@ -880,6 +886,8 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.refreshViewport()
 	case "y":
 		return m, m.copyDetailCmd()
+	case "v":
+		return m, m.openImageViewer()
 	case "o":
 		return m, m.openImageCmd()
 	case "c":
@@ -941,6 +949,8 @@ func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.refreshViewport()
 	case "y":
 		return m, m.copyDetailCmd()
+	case "v":
+		return m, m.openImageViewer()
 	case "o":
 		return m, m.openImageCmd()
 	case "E":
@@ -1893,20 +1903,70 @@ func (m *Model) copyDetailCmd() tea.Cmd {
 	return m.setToast("Copied to clipboard", false)
 }
 
+type requestImage struct {
+	Role   string
+	MsgIdx int
+	URL    string
+}
+
+func allRequestImages(d *client.RequestDetail) []requestImage {
+	if d == nil {
+		return nil
+	}
+	var out []requestImage
+	for i, msg := range d.Summary.Messages {
+		for _, img := range msg.Images {
+			out = append(out, requestImage{Role: msg.Role, MsgIdx: i + 1, URL: img})
+		}
+	}
+	return out
+}
+
+func (m *Model) openImageViewer() tea.Cmd {
+	if m.detail == nil {
+		return m.setToast("Loading request...", false)
+	}
+	imgs := allRequestImages(m.detail)
+	if len(imgs) == 0 {
+		return m.setToast("No images in this request", true)
+	}
+	m.imageViewerOpen = true
+	m.imageViewerIdx = 0
+	return nil
+}
+
+func (m *Model) handleImageViewerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	imgs := allRequestImages(m.detail)
+	if len(imgs) == 0 {
+		m.imageViewerOpen = false
+		return m, nil
+	}
+	switch msg.String() {
+	case "esc", "v", "q":
+		m.imageViewerOpen = false
+	case "left", "h", "k", "up":
+		m.imageViewerIdx = (m.imageViewerIdx - 1 + len(imgs)) % len(imgs)
+	case "right", "l", "j", "down":
+		m.imageViewerIdx = (m.imageViewerIdx + 1) % len(imgs)
+	case "o":
+		idx := clampIdx(m.imageViewerIdx, len(imgs))
+		return m, m.openImageURLCmd(imgs[idx].URL)
+	}
+	return m, nil
+}
+
 func (m *Model) openImageCmd() tea.Cmd {
 	if m.detail == nil {
 		return m.setToast("Loading request...", false)
 	}
-	var imgURL string
-	for _, msg := range m.detail.Summary.Messages {
-		if len(msg.Images) > 0 {
-			imgURL = msg.Images[0]
-			break
-		}
-	}
-	if imgURL == "" {
+	imgs := allRequestImages(m.detail)
+	if len(imgs) == 0 {
 		return m.setToast("No images in this request", true)
 	}
+	return m.openImageURLCmd(imgs[0].URL)
+}
+
+func (m *Model) openImageURLCmd(imgURL string) tea.Cmd {
 	target := imgURL
 	if strings.HasPrefix(imgURL, "data:image/") {
 		path, err := SaveInlineImageTemp(imgURL)
