@@ -78,10 +78,11 @@ type Model struct {
 	filtering   bool
 	filterInput textinput.Model
 
-	detail   *client.RequestDetail
-	detailID string
-	showRaw  bool
-	viewport viewport.Model
+	detail      *client.RequestDetail
+	detailID    string
+	detailFocus bool
+	showRaw     bool
+	viewport    viewport.Model
 
 	composer    textarea.Model
 	composing   bool
@@ -113,6 +114,9 @@ type Model struct {
 	modelIDInput   textinput.Model
 	modelDescInput textinput.Model
 	modelFocusDesc bool
+	apiKeyEditing  bool
+	apiKeyInput    textinput.Model
+	showAPIKey     bool
 
 	showHelp   bool
 	toast      string
@@ -156,6 +160,11 @@ func New(opts Options) *Model {
 	modelDesc.Placeholder = "Description"
 	modelDesc.Prompt = "Desc: "
 
+	apiKeyIn := textinput.New()
+	apiKeyIn.Placeholder = "Empty = accept any key (Ctrl+G to generate)"
+	apiKeyIn.Prompt = "Key:  "
+	apiKeyIn.Width = 44
+
 	vp := viewport.New(60, 12)
 
 	label := opts.ServerLabel
@@ -182,6 +191,7 @@ func New(opts Options) *Model {
 		tplBodyInput:   tplBody,
 		modelIDInput:   modelID,
 		modelDescInput: modelDesc,
+		apiKeyInput:    apiKeyIn,
 	}
 }
 
@@ -389,6 +399,17 @@ func (m *Model) setToast(msg string, isErr bool) tea.Cmd {
 // Update handles Bubble Tea messages.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.MouseMsg:
+		if (m.activeTab == tabQueue || m.activeTab == tabHistory) && !m.hasModalOpen() {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.viewport.LineUp(3)
+			case tea.MouseButtonWheelDown:
+				m.viewport.LineDown(3)
+			}
+		}
+		return m, nil
+
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.resize()
@@ -438,6 +459,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if sel := m.selectedItem(); sel == nil || sel.ID != msg.id {
 			return m, nil
 		}
+		changed := m.detailID != msg.id
 		m.detail = msg.detail
 		m.detailID = msg.id
 		if m.locked[msg.id] == "" && msg.detail.Emitted != "" {
@@ -445,6 +467,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.syncComposerToSelected()
 		m.refreshViewport()
+		if changed {
+			m.viewport.GotoTop()
+		}
 		return m, nil
 
 	case templatesLoadedMsg:
@@ -542,7 +567,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.settings != nil {
 			m.settings = *msg.settings
 		}
-		return m, m.setToast("Settings updated", false)
+		return m, tea.Batch(m.loadMeta(), m.setToast("Settings updated", false))
 
 	case modelSavedMsg:
 		if msg.err != nil {
@@ -631,6 +656,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.modelEditing {
 		return m.handleModelEditorKey(msg)
 	}
+	if m.apiKeyEditing {
+		return m.handleAPIKeyEditorKey(msg)
+	}
 	if m.filtering {
 		return m.handleFilterKey(msg)
 	}
@@ -676,6 +704,7 @@ func (m *Model) switchTab(tab int) tea.Cmd {
 	}
 	m.activeTab = tab
 	m.composing = false
+	m.detailFocus = false
 	m.composer.Blur()
 	m.detail = nil
 	m.detailID = ""
@@ -693,8 +722,43 @@ func (m *Model) switchTab(tab int) tea.Cmd {
 	return nil
 }
 
-func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) hasModalOpen() bool {
+	return m.showHelp || m.errorModal.open || m.toolModal.open ||
+		m.tplPicking || m.tplEditing || m.modelEditing || m.apiKeyEditing
+}
+
+func (m *Model) handleDetailScrollKey(msg tea.KeyMsg) bool {
 	switch msg.String() {
+	case "j", "down":
+		m.viewport.LineDown(1)
+	case "k", "up":
+		m.viewport.LineUp(1)
+	case "ctrl+d", "pgdown", " ":
+		m.viewport.HalfViewDown()
+	case "ctrl+u", "pgup":
+		m.viewport.HalfViewUp()
+	case "g", "home":
+		m.viewport.GotoTop()
+	case "G", "end":
+		m.viewport.GotoBottom()
+	case "tab", "esc", "h", "left":
+		m.detailFocus = false
+	default:
+		return false
+	}
+	return true
+}
+
+func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.detailFocus && m.handleDetailScrollKey(msg) {
+		return m, nil
+	}
+	switch msg.String() {
+	case "tab", "l", "right":
+		if m.selectedItem() != nil {
+			m.detailFocus = true
+		}
+		return m, nil
 	case "j", "down":
 		if len(m.pending) > 0 && m.pendingIdx < len(m.pending)-1 {
 			m.pendingIdx++
@@ -710,6 +774,7 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if sel == nil {
 			return m, nil
 		}
+		m.detailFocus = false
 		m.composing = true
 		m.composer.Focus()
 		m.syncComposerToSelected()
@@ -756,16 +821,28 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.pendingFilter = ""
 			return m, m.loadRequests(false)
 		}
-	case "J", "pgdown":
+	case "J":
 		m.viewport.LineDown(3)
-	case "K", "pgup":
+	case "K":
 		m.viewport.LineUp(3)
+	case "pgdown", "ctrl+d":
+		m.viewport.HalfViewDown()
+	case "pgup", "ctrl+u":
+		m.viewport.HalfViewUp()
 	}
 	return m, nil
 }
 
 func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.detailFocus && m.handleDetailScrollKey(msg) {
+		return m, nil
+	}
 	switch msg.String() {
+	case "tab", "l", "right":
+		if m.selectedItem() != nil {
+			m.detailFocus = true
+		}
+		return m, nil
 	case "j", "down":
 		if len(m.history) > 0 && m.historyIdx < len(m.history)-1 {
 			m.historyIdx++
@@ -793,10 +870,14 @@ func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.historyFilter = ""
 			return m, m.loadRequests(true)
 		}
-	case "J", "pgdown":
+	case "J":
 		m.viewport.LineDown(3)
-	case "K", "pgup":
+	case "K":
 		m.viewport.LineUp(3)
+	case "pgdown", "ctrl+d":
+		m.viewport.HalfViewDown()
+	case "pgup", "ctrl+u":
+		m.viewport.HalfViewUp()
 	}
 	return m, nil
 }
@@ -1032,6 +1113,14 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		next := m.settings
 		next.ChunkDelayMS = max(0, next.ChunkDelayMS-25)
 		return m, m.saveSettingsCmd(next)
+	case "a":
+		m.apiKeyEditing = true
+		m.apiKeyInput.SetValue(m.settings.APIKey)
+		m.apiKeyInput.CursorEnd()
+		m.apiKeyInput.Focus()
+		return m, textinput.Blink
+	case "v":
+		m.showAPIKey = !m.showAPIKey
 	case "j", "down":
 		if m.settingsIdx < len(m.models)-1 {
 			m.settingsIdx++
@@ -1125,6 +1214,28 @@ func (m *Model) handleModelEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	} else {
 		m.modelIDInput, cmd = m.modelIDInput.Update(msg)
 	}
+	return m, cmd
+}
+
+func (m *Model) handleAPIKeyEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.apiKeyEditing = false
+		m.apiKeyInput.Blur()
+		return m, nil
+	case tea.KeyCtrlG:
+		m.apiKeyInput.SetValue("sk-humangpt-" + openai.RandomHex(12))
+		m.apiKeyInput.CursorEnd()
+		return m, nil
+	case tea.KeyEnter, tea.KeyCtrlS:
+		m.apiKeyEditing = false
+		m.apiKeyInput.Blur()
+		next := m.settings
+		next.APIKey = strings.TrimSpace(m.apiKeyInput.Value())
+		return m, m.saveSettingsCmd(next)
+	}
+	var cmd tea.Cmd
+	m.apiKeyInput, cmd = m.apiKeyInput.Update(msg)
 	return m, cmd
 }
 

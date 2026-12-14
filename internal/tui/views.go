@@ -47,8 +47,19 @@ func (m *Model) refreshViewport() {
 	_, detailW := m.paneWidths()
 	innerW := max(20, detailW-4)
 	bodyH := max(6, m.height-4)
-	if m.activeTab == tabQueue && m.selectedItem() != nil {
-		m.viewport.Height = max(4, bodyH-12)
+	sel := m.selectedItem()
+	if m.activeTab == tabQueue && sel != nil {
+		extra := 0
+		if m.detail != nil && m.detail.Request.ID == sel.ID && m.detail.Suggestion != nil {
+			extra += 3
+		}
+		if len(m.stagedCalls[sel.ID]) > 0 {
+			extra += 3
+		}
+		if m.locked[sel.ID] != "" {
+			extra += 3
+		}
+		m.viewport.Height = max(4, bodyH-8-extra)
 	} else {
 		m.viewport.Height = max(4, bodyH-4)
 	}
@@ -89,6 +100,8 @@ func (m *Model) View() string {
 		body = m.overlay(body, m.renderTemplateEditorModal(), m.width, bodyH)
 	} else if m.modelEditing {
 		body = m.overlay(body, m.renderModelEditorModal(), m.width, bodyH)
+	} else if m.apiKeyEditing {
+		body = m.overlay(body, m.renderAPIKeyEditorModal(), m.width, bodyH)
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
@@ -153,18 +166,28 @@ func (m *Model) renderFooter() string {
 		hints = []string{"j/k", "pick", "Enter", "insert", "Esc", "cancel"}
 	case m.tplEditing || m.modelEditing:
 		hints = []string{"Tab", "next field", "Ctrl+S", "save", "Esc", "cancel"}
+	case m.apiKeyEditing:
+		hints = []string{"Enter/Ctrl+S", "save", "Ctrl+G", "generate", "Esc", "cancel"}
 	case m.filtering:
 		hints = []string{"Enter", "apply filter", "Esc", "clear"}
 	case m.composing:
 		hints = []string{"Ctrl+S / Alt+Enter", "send", "Ctrl+T", "template", "Ctrl+G", "JSON", "Esc", "stop typing"}
+	case m.activeTab == tabQueue && m.detailFocus:
+		hints = []string{"j/k/↑/↓", "scroll", "PgUp/Dn", "page", "g/G", "top/end", "Enter", "reply", "t", "tool", "e", "error", "Tab/Esc", "list", "?", "help"}
 	case m.activeTab == tabQueue:
-		hints = []string{"j/k", "move", "Enter/i", "reply", "t", "tool", "e", "error", "a", "accept", "G", "JSON", "T", "template", "r", "raw", "c", "claim", "d", "discard", "x", "timeout", "/", "filter", "?", "help", "q", "quit"}
+		hints = []string{"j/k", "move", "Tab", "scroll", "Enter", "reply", "t", "tool", "e", "error"}
+		if m.detail != nil && m.detail.Suggestion != nil {
+			hints = append(hints, "a", "accept")
+		}
+		hints = append(hints, "T", "tpl", "d", "discard", "?", "help", "q", "quit")
+	case m.activeTab == tabHistory && m.detailFocus:
+		hints = []string{"j/k/↑/↓", "scroll", "PgUp/Dn", "page", "g/G", "top/end", "r", "raw", "Tab/Esc", "list", "?", "help"}
 	case m.activeTab == tabHistory:
-		hints = []string{"j/k", "move", "r", "raw", "R", "requeue", "/", "search", "?", "help", "q", "quit"}
+		hints = []string{"j/k", "move", "Tab", "scroll", "r", "raw", "R", "requeue", "/", "search", "?", "help", "q", "quit"}
 	case m.activeTab == tabTemplates:
 		hints = []string{"j/k", "move", "n", "new", "e", "edit", "d", "delete", "?", "help", "q", "quit"}
 	case m.activeTab == tabSettings:
-		hints = []string{"m", "mode", "+/-", "delay", "j/k", "model", "n", "new", "e", "edit", "d", "delete", "?", "help", "q", "quit"}
+		hints = []string{"m", "mode", "+/-", "delay", "a", "API key", "v", "show/hide", "j/k", "model", "n/e/d", "models", "?", "help", "q", "quit"}
 	}
 
 	var parts []string
@@ -271,7 +294,7 @@ func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, t
 		}
 	}
 
-	return m.theme.paneStyle(!m.composing).
+	return m.theme.paneStyle(!m.composing && !m.detailFocus).
 		Width(max(12, w-2)).
 		Height(max(4, h-2)).
 		Render(strings.Join(lines, "\n"))
@@ -296,6 +319,14 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 	}
 	if m.showRaw {
 		header += "  " + m.theme.keyHint.Render("[RAW]")
+	}
+	if m.viewport.TotalLineCount() > m.viewport.Height {
+		pct := int(m.viewport.ScrollPercent() * 100)
+		badge := fmt.Sprintf("[%d%% · Tab scroll]", pct)
+		if m.detailFocus {
+			badge = fmt.Sprintf("[SCROLL %d%% · j/k/↑/↓ · Tab back]", pct)
+		}
+		header += "  " + m.theme.keyHint.Render(badge)
 	}
 
 	parts := []string{truncate(header, innerW), m.viewport.View()}
@@ -350,7 +381,7 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 		parts = append(parts, m.composer.View())
 	}
 
-	return m.theme.paneStyle(m.composing).
+	return m.theme.paneStyle(m.composing || m.detailFocus).
 		Width(max(16, w-2)).
 		Height(max(4, h-2)).
 		Render(strings.Join(parts, "\n"))
@@ -436,11 +467,10 @@ func (m *Model) renderDetailContent(w int) string {
 	if len(sum.Tools) > 0 {
 		b.WriteString(m.theme.sectionTitle.Render("Tools offered") + "\n")
 		for _, t := range sum.Tools {
-			line := "  • " + t.Name
+			b.WriteString("  • " + m.theme.keyHint.Render(t.Name) + "\n")
 			if t.Description != "" {
-				line += " — " + t.Description
+				b.WriteString("    " + strings.ReplaceAll(wrapText(t.Description, max(16, w-6)), "\n", "\n    ") + "\n")
 			}
-			b.WriteString(truncate(line, w) + "\n")
 		}
 		b.WriteString("\n")
 	}
@@ -486,6 +516,9 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 	b.WriteString(fmt.Sprintf("  Default mode (m):  %s\n", m.theme.keyHint.Render(m.settings.StreamMode)))
 	b.WriteString(fmt.Sprintf("  Chunk delay (+/-): %d ms\n\n", m.settings.ChunkDelayMS))
 
+	b.WriteString(m.theme.sectionTitle.Render("API Authentication") + "\n")
+	b.WriteString(fmt.Sprintf("  API key (a):       %s  %s\n\n", m.theme.keyHint.Render(m.displayAPIKey()), m.theme.muted.Render("(v show/hide)")))
+
 	b.WriteString(m.theme.sectionTitle.Render(fmt.Sprintf("Models (%d)", len(m.models))) + "\n")
 	for i, mod := range m.models {
 		line := fmt.Sprintf("%-24s  %-10s  %s", truncate(mod.ID, 24), mod.OwnedBy, truncate(mod.Description, max(10, innerW-40)))
@@ -503,14 +536,15 @@ func (m *Model) renderHelpModal() string {
 		m.theme.sectionTitle.Render("HumanGPT TUI Help"),
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
-		"Queue:         j/k move · Enter/i reply · t tool · e error · a accept · G JSON",
-		"               T template · r raw JSON · c claim · d discard · x timeout · / filter",
+		"Queue:         j/k move · Tab/l scroll prompt · Enter/i reply · t tool · e error",
+		"               a accept rule · G JSON · T template · r raw · c claim · d discard · x timeout",
+		"Scroll prompt: j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · Tab/Esc back",
 		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T template · Ctrl+G JSON · Esc exit",
 		"               word-chunk mode sends each finished word as you type",
 		"Tool modal:    Enter form · g auto-gen · Ctrl+J raw · Ctrl+E $EDITOR · Ctrl+A +add",
-		"History:       j/k move · R requeue · r raw JSON · / search",
+		"History:       j/k move · Tab/l scroll · R requeue · r raw JSON · / search",
 		"Templates:     n new · e edit · d delete",
-		"Settings:      m toggle mode · +/- chunk delay · n/e/d models",
+		"Settings:      m toggle mode · +/- delay · a API key · v show/hide · n/e/d models",
 		"",
 		"Press ? or Esc to close.",
 	}, "\n")
@@ -559,6 +593,32 @@ func (m *Model) renderModelEditorModal() string {
 		m.theme.muted.Render("Tab switch field · Enter/Ctrl+S save · Esc cancel"),
 	}
 	return m.theme.modalBox.Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) displayAPIKey() string {
+	key := strings.TrimSpace(m.settings.APIKey)
+	if key == "" {
+		return "none (any key accepted)"
+	}
+	if m.showAPIKey {
+		return key
+	}
+	if len(key) <= 8 {
+		return strings.Repeat("•", len(key))
+	}
+	return key[:4] + "…" + key[len(key)-4:]
+}
+
+func (m *Model) renderAPIKeyEditorModal() string {
+	lines := []string{
+		m.theme.sectionTitle.Render("Set API Key"),
+		m.theme.muted.Render("Requests to /v1/* must send Authorization: Bearer <key>. Leave empty to accept any key."),
+		"",
+		m.apiKeyInput.View(),
+		"",
+		m.theme.muted.Render("Enter / Ctrl+S save · Ctrl+G generate random · Esc cancel"),
+	}
+	return m.theme.modalBox.Width(min(72, max(48, m.width-8))).Render(strings.Join(lines, "\n"))
 }
 
 func (m *Model) overlay(_, modal string, w, h int) string {
