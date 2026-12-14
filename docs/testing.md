@@ -23,7 +23,7 @@ make test-compat           # openai-python SDK tests against the Go binary
 | Integration | `tests/test_chat_completions.py`, `tests/test_responses_api.py`, `tests/test_models_endpoint.py`, `tests/test_vision.py`, `tests/test_settings.py`, `tests/test_timeout.py`, `tests/test_web_ui.py`, `tests/test_web_routes.py`, `tests/test_api_key.py`, `tests/test_app_lifecycle.py` | The real app driven in-process: parking and answering, streaming, vision, settings, timeouts, operator API, SPA routes and `/events`, the API key guard, shutdown and the signal hook. |
 | Streaming edges | `tests/test_streaming_errors.py`, `tests/test_responses_tool_stream.py` | Streams that end without an answer, and tool-call answers on streams. |
 | SDK | `tests/test_sdk_integration.py` | The official `openai` client pointed at the app. Proves wire compatibility. |
-| Go unit & server | `cmd/humangpt/*_test.go`, `internal/*/*_test.go` | Go config, OpenAI wire formats, SQLite store, queue, HTTP server, and CLI. |
+| Go unit & server | `cmd/humangpt/*_test.go`, `internal/*/*_test.go` | Go config, OpenAI wire formats, SQLite store, queue, HTTP server, operator client (`internal/client`), Bubble Tea TUI (`internal/tui`), and CLI. |
 | SDK compat (Go) | `compat/test_sdk_compat.py` | Runs the official `openai` Python SDK over real HTTP against `humangpt serve`. |
 | UI | `ui/src/*.test.js` | Word locking and request view shaping, with `node:test`. |
 
