@@ -22,7 +22,7 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 |---|---|
 | `GET /healthz` | Returns `{"ok": true, "version": "..."}`. |
 | `GET /` | Returns service metadata and a hint pointing operators to `/api` and `humangpt attach`. |
-| `GET /api/meta` | Returns `version`, `api_base_url`, `pending` count, `models`, `settings`, `api_key_mode` (`any` or `fixed`), `request_timeout_s`, and active `operators` count. |
+| `GET /api/meta` | Returns `version`, `api_base_url`, `pending` count, `models`, `settings`, `api_key_mode` (`any` or `fixed`), `request_timeout_s`, active `operators` count, and `auto_rules` count. |
 | `GET /api/events` | SSE live-update stream for operator clients. |
 
 ### Requests
@@ -30,10 +30,11 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 | Method and path | Notes |
 |---|---|
 | `GET /api/requests` | Lists requests. Default returns `pending` oldest first. Pass `state=done` for finished requests newest first, `q` to search by id, model, or summary, and `limit` (default `200`). |
-| `GET /api/requests/{id}` | Returns `request`, `summary`, `body`, `response`, `answer`, and `emitted` (live text already streamed while pending). |
+| `GET /api/requests/{id}` | Returns `request`, `summary`, `body`, `response`, `answer`, `emitted` (live text already streamed while pending), and `suggestion` (from a matching `suggest` rule, if any). |
 | `POST /api/requests/{id}/claim` | Optional JSON `{"operator": "name"}` (defaults to `"anonymous"`). Marks who is answering the request. |
 | `POST /api/requests/{id}/delta` | Sends `{"text": "..."}` to a parked streaming request immediately. Returns `409` if the request is not pending or not streaming. |
 | `POST /api/requests/{id}/answer` | Submits the final answer and wakes the parked `/v1` client. |
+| `POST /api/requests/{id}/error` | Injects an error status (for example `429` with `Retry-After`), or drops a stream mid-flight (`drop_mid_stream: true`), moving the request to `errored`. |
 | `POST /api/requests/{id}/discard` | Moves a pending request to `discarded` and releases the client with `503` (or a mid-stream error frame). |
 | `POST /api/requests/{id}/timeout` | Moves a pending request to `timed_out` and releases the client with `504` (or a mid-stream error frame). |
 | `POST /api/requests/{id}/requeue` | Moves a finished request back to `pending` and deletes its saved response. |
@@ -65,10 +66,12 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 {
   "operator": "alice",
   "text": "Hello world",
+  "refusal": "",
   "tool_calls": [
     {"id": "call_1", "name": "get_weather", "arguments": {"city": "Paris"}}
   ],
-  "finish_reason": "stop"
+  "finish_reason": "stop",
+  "chunk_delay_ms": 0
 }
 ```
 
@@ -79,7 +82,22 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
   `call_...` id.
 - `finish_reason` may be `stop`, `length`, `content_filter`, or `tool_calls`. When omitted, it
   defaults to `tool_calls` if `tool_calls` is non-empty, otherwise `stop`.
+- Set `refusal` to emit a refusal message (usually with `finish_reason: "content_filter"`).
+- Set `chunk_delay_ms` to pace streaming chunks per request (overriding the Settings default).
 - Success returns `{"ok": true, "request_id": "...", "state": "answered"|"streamed", "response": {...}}`.
+
+`POST /api/requests/{id}/error` accepts:
+
+```json
+{
+  "status": 429,
+  "type": "rate_limit_error",
+  "code": "rate_limit_exceeded",
+  "message": "Rate limit exceeded.",
+  "retry_after_s": 5,
+  "drop_mid_stream": false
+}
+```
 
 ## Live events (`/api/events`)
 

@@ -133,3 +133,8 @@ class Operator:
     async def action(self, request_id: str, name: str) -> None:
         resp = await self.client.post(f"/requests/{request_id}/{name}")
         assert resp.status_code == 200, resp.text
+
+    async def inject_error(self, request_id: str, **payload) -> httpx.Response:
+        resp = await self.client.post(f"/requests/{request_id}/error", json=payload)
+        assert resp.status_code == 200, resp.text
+        return resp

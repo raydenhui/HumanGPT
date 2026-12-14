@@ -10,6 +10,12 @@ and TUI together by default, or attaches to a remote server over HTTP and SSE.
 | `humangpt` | Runs the `/v1` API server and the operator TUI in one process. |
 | `humangpt serve` | Runs the headless API server without a UI (for Docker or CI). |
 | `humangpt attach [url]` | Connects the TUI to a running server (defaults to `http://127.0.0.1:8000`). |
+| `humangpt rules check <file>` | Validates a YAML rules file and exits non-zero on error. |
+
+Pass `--rules <file>`, `--record <dir>`, or `--replay <dir>` on `humangpt` or `humangpt serve` to
+enable rules or fixture record/replay (see [docs/automation.md](automation.md)). When auto rules
+are active, the TUI header shows `rules: N auto`. Queue items tag endpoints as `chat`, `resp`, or
+`cmpl`.
 
 Pass `--operator name` (or set `HUMANGPT_OPERATOR`) to set the operator name shown on claims
 and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or set
@@ -62,6 +68,8 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Queue | `j` / `k`, `↑` / `↓` | Move between pending requests |
 | Queue | `Enter`, `i` | Claim and focus the reply box |
 | Queue | `t` | Open tool-call picker |
+| Queue | `e` | Open error and edge-case menu (`429`, `500`, `400`, `401`, `length`, `refusal`, slow stream, drop) |
+| Queue | `a` | Accept the current rule suggestion into the reply box (or inject suggested error) |
 | Queue | `G` | Generate JSON skeleton for `response_format` |
 | Queue | `T` | Open template picker |
 | Queue | `r` | Toggle raw request JSON |

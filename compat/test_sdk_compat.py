@@ -387,3 +387,148 @@ async def test_sigterm_releases_parked_client(server, sdk):
         await task
     assert exc.value.code == "server_interrupted"
     assert server.proc.wait(timeout=5) == 0
+
+
+async def test_embeddings_float_and_base64(sdk):
+    r1 = await sdk.embeddings.create(model="human-gpt", input=["a", "b"], dimensions=16)
+    r2 = await sdk.embeddings.create(model="human-gpt", input=["a", "b"], dimensions=16)
+    assert len(r1.data) == 2
+    assert len(r1.data[0].embedding) == 16
+    assert r1.data[0].embedding == r2.data[0].embedding
+    assert r1.data[0].embedding != r1.data[1].embedding
+
+    r64 = await sdk.embeddings.create(
+        model="human-gpt",
+        input="a",
+        dimensions=16,
+        encoding_format="base64",
+    )
+    assert isinstance(r64.data[0].embedding, str)
+    assert len(base64.b64decode(r64.data[0].embedding)) == 16 * 4
+
+
+async def test_completions_and_stream(sdk, operator):
+    task = asyncio.create_task(sdk.completions.create(model="human-gpt", prompt="Hello:"))
+    row = await operator.pending("/v1/completions")
+    await operator.answer(row["id"], text=" world")
+    res = await task
+    assert res.object == "text_completion"
+    assert res.choices[0].text == " world"
+
+    stream_task = asyncio.create_task(
+        sdk.completions.create(
+            model="human-gpt",
+            prompt="Stream:",
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+    )
+    row_s = await operator.pending("/v1/completions")
+    await operator.answer(row_s["id"], text="one two")
+    stream = await stream_task
+    pieces = []
+    async for chunk in stream:
+        if chunk.choices and chunk.choices[0].text:
+            pieces.append(chunk.choices[0].text)
+    assert "".join(pieces) == "one two"
+
+
+async def test_injected_429_rate_limit(sdk, operator):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(model="human-gpt", messages=[{"role": "user", "content": "limit"}])
+    )
+    row = await operator.pending()
+    await operator.inject_error(
+        row["id"],
+        status=429,
+        code="rate_limit_exceeded",
+        message="slow down",
+        retry_after_s=4,
+    )
+    with pytest.raises(openai.RateLimitError) as exc:
+        await task
+    assert exc.value.code == "rate_limit_exceeded"
+    assert exc.value.response.headers.get("retry-after") == "4"
+
+
+class TestRulesEngine:
+    @pytest.fixture
+    def server_env(self, tmp_path):
+        rules = tmp_path / "rules.yaml"
+        rules.write_text(
+            "\n".join(
+                [
+                    "unmatched: error",
+                    "rules:",
+                    "  - name: ping",
+                    "    mode: auto",
+                    "    match:",
+                    '      user_regex: "^ping (.+)$"',
+                    "    reply:",
+                    '      text: "pong {{match.1}}"',
+                    "  - name: weather",
+                    "    mode: auto",
+                    "    match:",
+                    "      has_tool: get_weather",
+                    "    tool_call:",
+                    "      name: get_weather",
+                    "      auto_args: true",
+                ]
+            )
+            + "\n"
+        )
+        return {"RULES_FILE": str(rules)}
+
+    async def test_rules_auto_answer_and_tool_call(self, sdk):
+        res = await sdk.chat.completions.create(
+            model="human-gpt",
+            messages=[{"role": "user", "content": "ping mars"}],
+        )
+        assert res.choices[0].message.content == "pong mars"
+
+        tool_res = await sdk.chat.completions.create(
+            model="human-gpt",
+            messages=[{"role": "user", "content": "weather?"}],
+            tools=[WEATHER_TOOL],
+        )
+        call = tool_res.choices[0].message.tool_calls[0]
+        assert call.function.name == "get_weather"
+        assert "city" in json.loads(call.function.arguments)
+
+
+async def test_record_and_replay_roundtrip(binary, tmp_path):
+    from conftest import Operator, Server
+
+    rec_dir = tmp_path / "fixtures"
+    srv1_dir = tmp_path / "s1"
+    srv2_dir = tmp_path / "s2"
+    srv1_dir.mkdir()
+    srv2_dir.mkdir()
+
+    srv1 = Server(binary, srv1_dir, {"RECORD_DIR": str(rec_dir)})
+    try:
+        async with (
+            httpx.AsyncClient(base_url=srv1.base_url + "/api", timeout=10) as op_http,
+            openai.AsyncOpenAI(api_key="sk-x", base_url=srv1.base_url + "/v1", max_retries=0) as client,
+        ):
+            op = Operator(op_http)
+            task = asyncio.create_task(
+                client.chat.completions.create(model="human-gpt", messages=[{"role": "user", "content": "replay me"}])
+            )
+            row = await op.pending()
+            await op.answer(row["id"], text="recorded ok")
+            res1 = await task
+            assert res1.choices[0].message.content == "recorded ok"
+    finally:
+        srv1.stop()
+
+    srv2 = Server(binary, srv2_dir, {"REPLAY_DIR": str(rec_dir)})
+    try:
+        async with openai.AsyncOpenAI(api_key="sk-x", base_url=srv2.base_url + "/v1", max_retries=0) as client:
+            res2 = await client.chat.completions.create(
+                model="human-gpt",
+                messages=[{"role": "user", "content": "replay me"}],
+            )
+            assert res2.choices[0].message.content == "recorded ok"
+    finally:
+        srv2.stop()

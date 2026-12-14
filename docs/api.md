@@ -10,6 +10,8 @@ answers it in the operator UI, then returned in the OpenAI shape.
 | `GET /v1/models` | Model list from `MODELS_CONFIG`, merged with models added in Settings. OpenAI `list` envelope. |
 | `POST /v1/chat/completions` | `model`, `messages` (system, user, assistant, tool, developer), `max_tokens`, `temperature`, `top_p`, `seed`, `stop`, `presence_penalty`, `frequency_penalty`, `logprobs` / `top_logprobs` (echoed, not computed), `response_format`, `metadata`, `user`, `tools`, `tool_choice`, `stream`, `stream_options.include_usage`, `n`. Vision `content` parts (`text` / `image_url`), both http(s) and `data:` URIs. |
 | `POST /v1/responses` | `model`, `input` (a string, or an item array with `message` and `input_image` items), `instructions`, `tools` (flat or nested function tools), `tool_choice`, `max_output_tokens`, `temperature`, `top_p`, `seed`, `stream`, `metadata`, `store`, `previous_response_id`, `include`. |
+| `POST /v1/completions` | Legacy completions: `model`, `prompt` (string or string list), `max_tokens`, `temperature`, `top_p`, `stop`, `stream`, `stream_options.include_usage`, `n`. Parked and answered like chat requests. |
+| `POST /v1/embeddings` | Deterministic unit-normalized vectors: `model`, `input` (string or string list), `encoding_format` (`float` or `base64`), `dimensions`. Answers at once without parking. |
 
 Both POST routes also accept a non-OpenAI `stream_mode` field (`word-chunk` or `once`) that
 overrides the Settings default for that one request. Send it from the SDK with
@@ -29,6 +31,7 @@ OpenAI-style error.
 | `400` | Body is not JSON, or a required field is missing or wrong | `invalid_request` or `null` |
 | `401` | `OPENAI_API_KEY` is set and the request sent a different key | `invalid_api_key` |
 | `409` | The operator answered a request that is no longer pending (operator API) | `request_not_pending` |
+| `503` | No rule matched with `unmatched: error` | `no_matching_rule` |
 | `503` | The operator discarded the request | `request_discarded` |
 | `503` | The server shut down before anyone answered | `server_interrupted` |
 | `504` | The request waited longer than `MOCK_REQUEST_TIMEOUT_S` | `request_timeout` |
@@ -121,6 +124,8 @@ out as a message item at `output_index` 0 and the function call follows at `outp
   The Responses API sends `event: error` with `{"type": "error", "code", "message", "param"}`
   and no `response.completed`.
 
-The official `openai` Python SDK reads all of these without errors. See
-`tests/test_sdk_integration.py`, `tests/test_streaming_errors.py`, and
-`tests/test_responses_tool_stream.py`.
+The official `openai` Python SDK reads all of these without errors. Operators and rules can also
+inject custom HTTP statuses (`429` with `Retry-After`, `500`, `400`, `401`), `content_filter`
+refusals, `length` finishes, slow streams, or mid-stream drops. See
+[docs/automation.md](automation.md), `compat/test_sdk_compat.py`, and
+`tests/test_sdk_integration.py`.
