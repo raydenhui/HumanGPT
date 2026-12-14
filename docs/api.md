@@ -7,9 +7,9 @@ answers it in the operator UI, then returned in the OpenAI shape.
 
 | Route | Fields read |
 |---|---|
-| `GET /v1/models` | Model list from `MODELS_CONFIG`, merged with models added in Settings. OpenAI `list` envelope. |
-| `POST /v1/chat/completions` | `model`, `messages` (system, user, assistant, tool, developer), `max_tokens`, `temperature`, `top_p`, `seed`, `stop`, `presence_penalty`, `frequency_penalty`, `logprobs` / `top_logprobs` (echoed, not computed), `response_format`, `metadata`, `user`, `tools`, `tool_choice`, `stream`, `stream_options.include_usage`, `n`. Vision `content` parts (`text` / `image_url`), both http(s) and `data:` URIs. |
-| `POST /v1/responses` | `model`, `input` (a string, or an item array with `message` and `input_image` items), `instructions`, `tools` (flat or nested function tools), `tool_choice`, `max_output_tokens`, `temperature`, `top_p`, `seed`, `stream`, `metadata`, `store`, `previous_response_id`, `include`. |
+| `GET /v1/models` | Model list from `MODELS_CONFIG`, merged with models added in Settings. OpenAI `list` envelope with vision and tool-use capability metadata (`architecture.input_modalities`, `input_modalities`, `capabilities.vision`, `supports_vision`, `max_model_len`). |
+| `POST /v1/chat/completions` | `model`, `messages` (system, user, assistant, tool, developer), `max_tokens`, `temperature`, `top_p`, `seed`, `stop`, `presence_penalty`, `frequency_penalty`, `logprobs` / `top_logprobs` (echoed, not computed), `response_format`, `metadata`, `user`, `tools`, `tool_choice`, `stream`, `stream_options.include_usage`, `n`. Vision `content` parts (`text`, `image_url`, `image`), both http(s) and `data:` URIs. |
+| `POST /v1/responses` | `model`, `input` (a string, or an item array with `message`, `input_image`, `image`, and `function_call_output` items including image parts), `instructions`, `tools` (flat or nested function tools), `tool_choice`, `max_output_tokens`, `temperature`, `top_p`, `seed`, `stream`, `metadata`, `store`, `previous_response_id`, `include`. |
 | `POST /v1/completions` | Legacy completions: `model`, `prompt` (string or string list), `max_tokens`, `temperature`, `top_p`, `stop`, `stream`, `stream_options.include_usage`, `n`. Parked and answered like chat requests. |
 | `POST /v1/embeddings` | Deterministic unit-normalized vectors: `model`, `input` (string or string list), `encoding_format` (`float` or `base64`), `dimensions`. Answers at once without parking. |
 

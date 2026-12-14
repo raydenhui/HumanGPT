@@ -117,6 +117,8 @@ func (m *Model) View() string {
 		body = m.overlay(body, m.renderSnippetModal(), m.width, bodyH)
 	} else if m.exportOpen {
 		body = m.overlay(body, m.renderExportModal(), m.width, bodyH)
+	} else if m.imageViewerOpen {
+		body = m.overlay(body, m.renderImageViewerModal(), m.width, bodyH)
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
@@ -199,6 +201,8 @@ func (m *Model) renderFooter() string {
 		hints = []string{"1 / y", "copy Python", "2", "copy curl", "Esc", "close"}
 	case m.exportOpen:
 		hints = []string{"1 / y", "copy YAML", "2", "append file", "3", "save fixture", "Esc", "close"}
+	case m.imageViewerOpen:
+		hints = []string{"←/→", "prev/next", "o", "open external", "v / Esc", "close"}
 	case m.filtering:
 		hints = []string{"Enter", "apply filter", "Esc", "clear"}
 	case m.composing:
@@ -210,11 +214,18 @@ func (m *Model) renderFooter() string {
 		if m.detail != nil && m.detail.Suggestion != nil {
 			hints = append(hints, "a", "accept")
 		}
+		if sel := m.selectedItem(); sel != nil && sel.Images > 0 {
+			hints = append(hints, "v", "image")
+		}
 		hints = append(hints, "y", "copy", "T", "tpl", "d", "discard", "?", "help", "q", "quit")
 	case m.activeTab == tabHistory && m.detailFocus:
 		hints = []string{"j/k/↑/↓", "scroll", "PgUp/Dn", "page", "g/G", "top/end", "r", "raw", "y", "copy", "Tab/Esc", "list", "?", "help"}
 	case m.activeTab == tabHistory:
-		hints = []string{"j/k", "move", "Tab", "scroll", "E", "export", "f", "resend", "y", "copy", "R", "requeue", "?", "help", "q", "quit"}
+		hints = []string{"j/k", "move", "Tab", "scroll", "E", "export", "f", "resend", "y", "copy"}
+		if sel := m.selectedItem(); sel != nil && sel.Images > 0 {
+			hints = append(hints, "v", "image")
+		}
+		hints = append(hints, "R", "requeue", "?", "help", "q", "quit")
 	case m.activeTab == tabTemplates:
 		hints = []string{"j/k", "move", "n", "new", "e", "edit", "d", "delete", "?", "help", "q", "quit"}
 	case m.activeTab == tabSettings:
@@ -379,6 +390,9 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 	)
 	if sel.ClaimedBy != nil && *sel.ClaimedBy != "" {
 		header += "  " + m.theme.muted.Render("claimed:"+*sel.ClaimedBy)
+	}
+	if sel.Images > 0 {
+		header += "  " + m.theme.keyHint.Render(fmt.Sprintf("[%d img]", sel.Images))
 	}
 	if m.showRaw {
 		header += "  " + m.theme.keyHint.Render("[RAW]")
@@ -610,6 +624,9 @@ func (m *Model) renderDetailContent(w int) string {
 		}
 		metaBadges = append(metaBadges, m.theme.keyHint.Render("["+label+"]"))
 	}
+	if sum.Images > 0 {
+		metaBadges = append(metaBadges, m.theme.keyHint.Render(fmt.Sprintf("[images: %d · v view · o open]", sum.Images)))
+	}
 	if len(metaBadges) > 0 {
 		b.WriteString(strings.Join(metaBadges, "  ") + "\n\n")
 	}
@@ -633,17 +650,21 @@ func (m *Model) renderDetailContent(w int) string {
 			}
 			b.WriteString(wrapText(text, max(16, w-2)) + "\n")
 		}
-		for _, img := range msg.Images {
+		for idx, img := range msg.Images {
+			tag := "[image]"
+			if len(msg.Images) > 1 {
+				tag = fmt.Sprintf("[image %d]", idx+1)
+			}
 			if strings.HasPrefix(img, "data:") {
-				if preview, imgMeta, ok := RenderInlineImagePreview(img, min(40, max(12, w-8)), 8); ok {
-					b.WriteString("  " + m.theme.muted.Render(fmt.Sprintf("[image] %s (o open)", imgMeta)) + "\n")
+				if preview, imgMeta, ok := RenderInlineImagePreview(img, min(64, max(16, w-6)), 14); ok {
+					b.WriteString("  " + m.theme.muted.Render(fmt.Sprintf("%s %s (v zoom · o open)", tag, imgMeta)) + "\n")
 					b.WriteString(preview + "\n")
 					continue
 				}
-				b.WriteString("  " + m.theme.muted.Render(fmt.Sprintf("[image] inline %d bytes (o open)", len(img))) + "\n")
+				b.WriteString("  " + m.theme.muted.Render(fmt.Sprintf("%s inline %d bytes (o open)", tag, len(img))) + "\n")
 				continue
 			}
-			b.WriteString("  " + m.theme.muted.Render("[image] "+truncate(img, max(16, w-16))+" (o open)") + "\n")
+			b.WriteString("  " + m.theme.muted.Render(fmt.Sprintf("%s %s (o open)", tag, truncate(img, max(16, w-20)))) + "\n")
 		}
 		for _, tc := range msg.ToolCalls {
 			b.WriteString("  " + m.theme.keyHint.Render("-> "+tc.Name) + " " + tc.Arguments + "\n")
@@ -761,11 +782,11 @@ func (m *Model) renderHelpModal() string {
 		"HumanGPT TUI Help",
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
-		"Queue:         j/k move · Tab/l scroll · Enter reply · m mode · t tool · e error · a/y/d/x",
+		"Queue:         j/k move · Tab/l scroll · Enter reply · m mode · t tool · e error · v image · a/y/d/x",
 		"Scroll pane:   j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · Tab/Esc back",
 		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T template · Ctrl+G JSON · Esc exit",
 		"Tool modal:    Enter form · Tab scroll desc · g gen · Ctrl+J raw · Ctrl+E $EDITOR",
-		"History:       j/k move · Tab/l scroll · E export · f resend · y copy · R requeue",
+		"History:       j/k move · Tab/l scroll · v image · E export · f resend · y copy · R requeue",
 		"Templates:     n new · e edit · d delete",
 		"Settings:      m mode · +/-/D delay · t timeout · p theme · b bell · a/v/Y key · c · u/R",
 		"",
@@ -916,6 +937,55 @@ func (m *Model) renderExportModal() string {
 		m.theme.muted.Render("1-3 / y export · Esc cancel"),
 	}
 	return m.theme.modalBox.Width(min(64, max(44, m.width-8))).Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) renderImageViewerModal() string {
+	imgs := allRequestImages(m.detail)
+	modalW := min(max(44, m.width-6), 116)
+	innerW := max(20, modalW-6)
+	maxPreviewH := max(3, m.height-13)
+
+	if len(imgs) == 0 {
+		lines := []string{
+			m.theme.sectionTitle.Render("Image Viewer"),
+			"",
+			m.theme.muted.Render("No images in this request."),
+			"",
+			m.theme.muted.Render("v / Esc close"),
+		}
+		return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
+	}
+
+	idx := clampIdx(m.imageViewerIdx, len(imgs))
+	img := imgs[idx]
+	title := fmt.Sprintf("Image %d/%d (msg #%d %s)", idx+1, len(imgs), img.MsgIdx, img.Role)
+	var metaLine string
+	var bodyBlock string
+	if strings.HasPrefix(img.URL, "data:") {
+		if preview, imgMeta, ok := RenderInlineImagePreview(img.URL, max(12, innerW-2), maxPreviewH); ok {
+			metaLine = m.theme.muted.Render(truncate(imgMeta, innerW))
+			bodyBlock = preview
+		} else if ext, raw, err := ParseDataURI(img.URL); err == nil {
+			metaLine = m.theme.muted.Render(truncate(fmt.Sprintf("%s · %d bytes (press o to open)", ext, len(raw)), innerW))
+			bodyBlock = m.theme.muted.Render("Preview unavailable for this image encoding.")
+		} else {
+			metaLine = m.theme.muted.Render(truncate(fmt.Sprintf("inline URI (%d bytes)", len(img.URL)), innerW))
+			bodyBlock = m.theme.muted.Render("Could not decode inline image.")
+		}
+	} else {
+		metaLine = m.theme.muted.Render(truncate(img.URL, innerW))
+		bodyBlock = m.theme.muted.Render("Remote URL (not fetched by server). Press o to open in external viewer.")
+	}
+
+	lines := []string{
+		m.theme.sectionTitle.Render(truncate(title, innerW)),
+		metaLine,
+		"",
+		bodyBlock,
+		"",
+		m.theme.muted.Render(truncate("←/→ switch · o open external · v / Esc close", innerW)),
+	}
+	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }
 
 func copyRequestDetailText(d *client.RequestDetail, showRaw bool) string {

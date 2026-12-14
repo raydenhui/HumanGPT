@@ -457,3 +457,74 @@ func TestInlineLockedComposerHighlightsSpacesAndBlocksEdit(t *testing.T) {
 		t.Fatalf("expected streamed 'hi ' chunk in SSE:\n%s", string(raw))
 	}
 }
+
+func TestImageViewerModalZoomCycleOpenAndBounds(t *testing.T) {
+	var opened []string
+	origOpen := openExternal
+	openExternal = func(target string) error {
+		opened = append(opened, target)
+		return nil
+	}
+	defer func() { openExternal = origOpen }()
+
+	imgURI := makeTestPNGURI(t)
+	h := newTUIHarness(t)
+	reqBody := fmt.Sprintf(`{"model":"human-gpt","messages":[{"role":"user","content":[{"type":"text","text":"Inspect both"},{"type":"image_url","image_url":{"url":%q}},{"type":"image_url","image_url":{"url":"https://example.com/second.png"}}]}]}`, imgURI)
+	ch := h.park("/v1/chat/completions", reqBody)
+	defer func() {
+		if len(h.m.pending) > 0 {
+			_ = h.c.Discard(t.Context(), h.m.pending[0].ID)
+		}
+		if resp := <-ch; resp != nil {
+			resp.Body.Close()
+		}
+	}()
+	h.drive(h.m.Init())
+
+	for _, sz := range []struct{ w, h int }{{80, 24}, {120, 34}} {
+		_, _ = h.m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+
+		// Detail view shows image indicator + inline preview.
+		queueView := h.m.View()
+		if !strings.Contains(queueView, "[2 img]") || !strings.Contains(queueView, "[images: 2 · v view · o open]") || !strings.Contains(queueView, "▀") {
+			t.Fatalf("expected image count badge and inline preview at %dx%d:\n%s", sz.w, sz.h, queueView)
+		}
+
+		// Press 'v' to open full Image Viewer modal on image 1/2 (inline PNG).
+		h.sendKey(keyChar("v"))
+		if !h.m.imageViewerOpen {
+			t.Fatalf("expected imageViewerOpen=true at %dx%d", sz.w, sz.h)
+		}
+		v1 := h.m.View()
+		if lipgloss.Height(v1) > sz.h {
+			t.Fatalf("image viewer overflowed at %dx%d: got %d\n%s", sz.w, sz.h, lipgloss.Height(v1), v1)
+		}
+		if !strings.Contains(v1, "Image 1/2") || !strings.Contains(v1, "▀") {
+			t.Fatalf("expected Image 1/2 with preview at %dx%d:\n%s", sz.w, sz.h, v1)
+		}
+
+		// Cycle right to image 2/2 (remote URL).
+		h.sendKey(tea.KeyMsg{Type: tea.KeyRight})
+		v2 := h.m.View()
+		if lipgloss.Height(v2) > sz.h {
+			t.Fatalf("image viewer 2 overflowed at %dx%d: got %d", sz.w, sz.h, lipgloss.Height(v2))
+		}
+		if !strings.Contains(v2, "Image 2/2") || !strings.Contains(v2, "https://example.com/second.png") {
+			t.Fatalf("expected Image 2/2 with remote URL at %dx%d:\n%s", sz.w, sz.h, v2)
+		}
+
+		// Cycle left back to 1/2 and press 'o' to open temp PNG externally.
+		h.sendKey(tea.KeyMsg{Type: tea.KeyLeft})
+		h.sendKey(keyChar("o"))
+		if len(opened) == 0 || !strings.HasSuffix(opened[len(opened)-1], ".png") {
+			t.Fatalf("expected 'o' inside viewer to open .png file, got %+v", opened)
+		}
+		_ = os.Remove(opened[len(opened)-1])
+
+		// Esc closes the modal.
+		h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
+		if h.m.imageViewerOpen {
+			t.Fatal("expected image viewer closed on Esc")
+		}
+	}
+}

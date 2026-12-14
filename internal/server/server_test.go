@@ -430,6 +430,42 @@ func TestModels(t *testing.T) {
 	}
 }
 
+func TestModelsAdvertiseVisionCapabilities(t *testing.T) {
+	h := newHarness(t)
+	list := decodeMap(t, h.do(http.MethodGet, "/v1/models", "").body)
+	data := list["data"].([]any)
+	if len(data) == 0 {
+		t.Fatal("expected at least one model")
+	}
+	first := data[0].(map[string]any)
+	single := decodeMap(t, h.do(http.MethodGet, "/v1/models/human-gpt", "").body)
+
+	for _, entry := range []map[string]any{first, single} {
+		if entry["supports_vision"] != true {
+			t.Fatalf("expected supports_vision=true, got %+v", entry)
+		}
+		if entry["max_model_len"] != float64(128000) || entry["context_length"] != float64(128000) {
+			t.Fatalf("unexpected context window fields: %+v", entry)
+		}
+		mods, ok := entry["input_modalities"].([]any)
+		if !ok || len(mods) != 2 || mods[0] != "text" || mods[1] != "image" {
+			t.Fatalf("unexpected input_modalities: %+v", entry["input_modalities"])
+		}
+		arch, ok := entry["architecture"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing architecture: %+v", entry)
+		}
+		archMods, _ := arch["input_modalities"].([]any)
+		if len(archMods) != 2 || archMods[0] != "text" || archMods[1] != "image" {
+			t.Fatalf("unexpected architecture.input_modalities: %+v", arch)
+		}
+		caps, ok := entry["capabilities"].(map[string]any)
+		if !ok || caps["vision"] != true {
+			t.Fatalf("unexpected capabilities: %+v", entry["capabilities"])
+		}
+	}
+}
+
 func TestAPIKey(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.APIKey = "sk-test" })
 	if r := h.do(http.MethodGet, "/v1/models", ""); r.status != 401 || r.header.Get("WWW-Authenticate") != "Bearer" ||
