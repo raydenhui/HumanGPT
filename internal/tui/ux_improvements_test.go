@@ -203,7 +203,7 @@ func TestToolModalShowsFullToolAndParamDescriptions(t *testing.T) {
 	if !strings.Contains(pickerView, "Selected: get_weather") || !strings.Contains(pickerView, "wind alerts.") {
 		t.Fatalf("expected full tool description in picker:\n%s", pickerView)
 	}
-	if !strings.Contains(pickerView, "Parameters: city* (string)") {
+	if !strings.Contains(pickerView, "Parameters (1)") || !strings.Contains(pickerView, "city* (string)") {
 		t.Fatalf("expected parameters summary in picker:\n%s", pickerView)
 	}
 
@@ -214,7 +214,7 @@ func TestToolModalShowsFullToolAndParamDescriptions(t *testing.T) {
 	if !strings.Contains(formView, "wind alerts.") {
 		t.Fatalf("expected full tool description in form:\n%s", formView)
 	}
-	if !strings.Contains(formView, "country suffix.") {
+	if !strings.Contains(formView, "metropolitan") || !strings.Contains(formView, "suffix.") {
 		t.Fatalf("expected focused field description below form inputs:\n%s", formView)
 	}
 }

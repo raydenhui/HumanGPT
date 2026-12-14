@@ -428,6 +428,15 @@ func (m *Model) setToast(msg string, isErr bool) tea.Cmd {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.MouseMsg:
+		if m.toolModal.open {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.toolModal.descVP.LineUp(3)
+			case tea.MouseButtonWheelDown:
+				m.toolModal.descVP.LineDown(3)
+			}
+			return m, nil
+		}
 		if (m.activeTab == tabQueue || m.activeTab == tabHistory) && !m.hasModalOpen() {
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:

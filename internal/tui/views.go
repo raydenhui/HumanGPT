@@ -18,19 +18,26 @@ func (m *Model) resize() {
 	listW, detailW := m.paneWidths()
 	m.filterInput.Width = max(8, listW-8)
 	innerW := max(20, detailW-4)
+	paneH := m.detailPaneHeight(bodyH)
 	compH := 4
-	if m.activeTab == tabQueue && m.selectedItem() != nil {
-		m.composer.SetWidth(innerW)
-		m.composer.SetHeight(compH)
-		vpH := max(4, bodyH-compH-8)
-		m.viewport.Width = innerW
-		m.viewport.Height = vpH
-	} else {
-		m.viewport.Width = innerW
-		m.viewport.Height = max(4, bodyH-4)
+	if paneH < 14 {
+		compH = 2
 	}
+	m.composer.SetWidth(innerW)
+	m.composer.SetHeight(compH)
 	m.tplBodyInput.SetWidth(max(24, min(70, m.width-14)))
 	m.refreshViewport()
+	if m.toolModal.open {
+		m.syncToolDescViewport(false)
+	}
+}
+
+func (m *Model) detailPaneHeight(bodyH int) int {
+	if max(30, m.width) < 90 {
+		listH := max(5, min(9, bodyH/3))
+		return max(6, bodyH-listH)
+	}
+	return bodyH
 }
 
 func (m *Model) paneWidths() (listW, detailW int) {
@@ -47,21 +54,25 @@ func (m *Model) refreshViewport() {
 	_, detailW := m.paneWidths()
 	innerW := max(20, detailW-4)
 	bodyH := max(6, m.height-4)
+	paneH := m.detailPaneHeight(bodyH)
 	sel := m.selectedItem()
-	if m.activeTab == tabQueue && sel != nil {
+	if m.activeTab == tabQueue && sel != nil && sel.State == store.StatePending {
 		extra := 0
 		if m.detail != nil && m.detail.Request.ID == sel.ID && m.detail.Suggestion != nil {
-			extra += 3
+			extra++
 		}
 		if len(m.stagedCalls[sel.ID]) > 0 {
-			extra += 3
+			extra++
 		}
 		if m.locked[sel.ID] != "" {
-			extra += 3
+			extra++
 		}
-		m.viewport.Height = max(4, bodyH-8-extra)
+		compH := m.composer.Height()
+		// 2 border + 1 header + 1 replyLabel + compH + 1-line status bars
+		m.viewport.Height = max(2, paneH-4-compH-extra)
 	} else {
-		m.viewport.Height = max(4, bodyH-4)
+		// 2 border + 1 header
+		m.viewport.Height = max(2, paneH-3)
 	}
 	m.viewport.Width = innerW
 	m.viewport.SetContent(m.renderDetailContent(innerW))
@@ -153,7 +164,11 @@ func (m *Model) renderHeader() string {
 		"  ",
 		strings.Join(tabBar, " "),
 	)
-	right := status + "  " + m.theme.headerMeta.Render(truncate(metaText, max(12, m.width-lipgloss.Width(left)-10)))
+	availMeta := m.width - 2 - lipgloss.Width(left) - 1 - lipgloss.Width(status) - 2
+	right := status
+	if availMeta >= 6 {
+		right = status + "  " + m.theme.headerMeta.Render(truncate(metaText, availMeta))
+	}
 	gap := max(1, m.width-2-lipgloss.Width(left)-lipgloss.Width(right))
 	line := left + strings.Repeat(" ", gap) + right
 	return m.theme.headerBar.Width(max(20, m.width)).Render(line)
@@ -168,10 +183,12 @@ func (m *Model) renderFooter() string {
 		hints = []string{"Tab", "field", "Enter/Ctrl+S", "send", "Esc", "back"}
 	case m.errorModal.open:
 		hints = []string{"1-9 / Enter", "select", "j/k", "move", "Esc", "cancel"}
+	case m.toolModal.open && m.toolModal.step == toolStepPicker && m.toolModal.descFocus:
+		hints = []string{"j/k/↑/↓", "scroll desc", "PgUp/Dn", "page", "g/G", "top/end", "Tab/Esc", "back to list"}
 	case m.toolModal.open && m.toolModal.step == toolStepPicker:
-		hints = []string{"j/k", "pick", "Enter", "edit", "g", "auto-gen", "x", "undo", "Ctrl+S", "send", "Esc", "close"}
+		hints = []string{"j/k", "pick", "Enter", "edit", "g", "auto-gen", "x", "undo", "Tab", "scroll desc", "Ctrl+S", "send", "Esc", "close"}
 	case m.toolModal.open:
-		hints = []string{"Tab", "field", "Ctrl+G", "gen", "Ctrl+J", "raw/form", "Ctrl+E", "$EDITOR", "Ctrl+A", "+add", "Ctrl+S", "send", "Esc", "back"}
+		hints = []string{"Tab", "field", "PgUp/Dn", "scroll desc", "Ctrl+G", "gen", "Ctrl+J", "raw/form", "Ctrl+E", "$EDITOR", "Ctrl+A", "+add", "Ctrl+S", "send", "Esc", "back"}
 	case m.tplPicking:
 		hints = []string{"j/k", "pick", "Enter", "insert", "Esc", "cancel"}
 	case m.tplEditing || m.modelEditing:
@@ -206,17 +223,29 @@ func (m *Model) renderFooter() string {
 		hints = []string{"m", "mode", "+/-/D", "delay", "t", "timeout", "p", "theme", "b", "bell", "a/v", "key", "c", "snippet", "u/R", "rules", "?", "help"}
 	}
 
+	maxHintW := max(20, m.width-2)
+	toast := ""
+	if m.toast != "" {
+		toast = m.theme.toastStyle(m.toastIsErr).Render(truncate(m.toast, max(12, maxHintW/2)))
+		maxHintW = max(8, m.width-4-lipgloss.Width(toast))
+	}
 	var parts []string
+	curW := 0
 	for i := 0; i+1 < len(hints); i += 2 {
-		parts = append(parts, m.theme.keyHint.Render(hints[i])+" "+m.theme.keyLabel.Render(hints[i+1]))
+		seg := m.theme.keyHint.Render(hints[i]) + " " + m.theme.keyLabel.Render(hints[i+1])
+		addW := lipgloss.Width(seg)
+		if len(parts) > 0 {
+			addW += 2
+		}
+		if curW+addW > maxHintW {
+			break
+		}
+		parts = append(parts, seg)
+		curW += addW
 	}
 	hintStr := strings.Join(parts, "  ")
-	if m.toast != "" {
-		toast := m.theme.toastStyle(m.toastIsErr).Render(m.toast)
-		avail := max(10, m.width-4-lipgloss.Width(toast))
-		hintStr = truncate(hintStr, avail) + "  " + toast
-	} else {
-		hintStr = truncate(hintStr, max(20, m.width-2))
+	if toast != "" {
+		hintStr = hintStr + "  " + toast
 	}
 	return m.theme.footerBar.Width(max(20, m.width)).Render(hintStr)
 }
@@ -381,7 +410,7 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 				summary = fmt.Sprintf("error %d", sug.Error.Status)
 			}
 			parts = append(parts, m.theme.lockedBox.Width(innerW).Render(
-				truncate(fmt.Sprintf("▸ suggestion (rule %q): %s  [a accept]", sug.RuleName, summary), max(20, innerW-4)),
+				truncate(strings.ReplaceAll(fmt.Sprintf("▸ suggestion (rule %q): %s [a]", sug.RuleName, summary), "\n", " "), max(16, innerW-2)),
 			))
 		}
 		if staged := m.stagedCalls[sel.ID]; len(staged) > 0 {
@@ -390,11 +419,17 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 				names[i] = c.Name
 			}
 			parts = append(parts, m.theme.lockedBox.Width(innerW).Render(
-				fmt.Sprintf("Tool calls (%d): %s (t to edit)", len(staged), strings.Join(names, ", ")),
+				truncate(fmt.Sprintf("Tool calls (%d): %s (t to edit)", len(staged), strings.Join(names, ", ")), max(16, innerW-2)),
 			))
 		}
 		if locked := m.locked[sel.ID]; locked != "" {
-			parts = append(parts, m.theme.lockedBox.Width(innerW).Render("Sent: "+locked))
+			clean := strings.ReplaceAll(locked, "\n", " ")
+			maxRunes := max(16, innerW-8)
+			if len([]rune(clean)) > maxRunes {
+				r := []rune(clean)
+				clean = "…" + string(r[len(r)-(maxRunes-1):])
+			}
+			parts = append(parts, m.theme.lockedBox.Width(innerW).Render("Sent: "+clean))
 		}
 		parts = append(parts, m.composer.View())
 	}
@@ -519,7 +554,10 @@ func (m *Model) renderTemplatesTab(bodyH int) string {
 	if len(m.templates) == 0 {
 		b.WriteString(m.theme.muted.Render("No templates saved yet. Press n to create one."))
 	} else {
-		for i, t := range m.templates {
+		maxRows := max(2, bodyH-4)
+		start, end := visibleWindow(len(m.templates), m.tplIdx, maxRows)
+		for i := start; i < end; i++ {
+			t := m.templates[i]
 			line := fmt.Sprintf("%-20s  %s", truncate(t.Name, 20), truncate(strings.ReplaceAll(t.Body, "\n", " "), max(10, innerW-24)))
 			if i == m.tplIdx {
 				b.WriteString(m.theme.itemSelected.Width(innerW).Render(line) + "\n")
@@ -567,7 +605,10 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 	b.WriteString("\n")
 
 	b.WriteString(m.theme.sectionTitle.Render(fmt.Sprintf("Models (%d)", len(m.models))) + "\n")
-	for i, mod := range m.models {
+	maxModelRows := max(2, bodyH-15)
+	start, end := visibleWindow(len(m.models), m.settingsIdx, maxModelRows)
+	for i := start; i < end; i++ {
+		mod := m.models[i]
 		line := fmt.Sprintf("%-24s  %-10s  %s", truncate(mod.ID, 24), mod.OwnedBy, truncate(mod.Description, max(10, innerW-40)))
 		if i == m.settingsIdx {
 			b.WriteString(m.theme.itemSelected.Width(innerW).Render(line) + "\n")
@@ -579,29 +620,38 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 }
 
 func (m *Model) renderHelpModal() string {
-	text := strings.Join([]string{
-		m.theme.sectionTitle.Render("HumanGPT TUI Help"),
+	maxW := max(40, m.width-8)
+	rawLines := []string{
+		"HumanGPT TUI Help",
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
-		"Queue:         j/k move · Tab/l scroll prompt · Enter/i reply · t tool · e error",
-		"               a accept rule · y copy · o open image · G JSON · T template · c/d/x",
-		"Scroll prompt: j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · Tab/Esc back",
+		"Queue:         j/k move · Tab/l scroll · Enter reply · t tool · e error · a/y/o/d/x",
+		"Scroll pane:   j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · Tab/Esc back",
 		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T template · Ctrl+G JSON · Esc exit",
-		"               word-chunk streams completed words; char-chunk waits grace delay ms",
-		"Tool modal:    Enter form · g auto-gen · Ctrl+J raw · Ctrl+E $EDITOR · Ctrl+A +add",
-		"History:       j/k move · Tab/l scroll · E export rule/fixture · f resend · y copy · R requeue",
+		"Tool modal:    Enter form · Tab scroll desc · g gen · Ctrl+J raw · Ctrl+E $EDITOR",
+		"History:       j/k move · Tab/l scroll · E export · f resend · y copy · R requeue",
 		"Templates:     n new · e edit · d delete",
-		"Settings:      m mode · +/-/D delay · t timeout · p theme · b bell · a/v/Y key · c snippet · u/R rules",
+		"Settings:      m mode · +/-/D delay · t timeout · p theme · b bell · a/v/Y key · c · u/R",
 		"",
 		"Press ? or Esc to close.",
-	}, "\n")
-	return m.theme.modalBox.Render(text)
+	}
+	for i, l := range rawLines {
+		if i == 0 {
+			rawLines[i] = m.theme.sectionTitle.Render(truncate(l, maxW))
+		} else {
+			rawLines[i] = truncate(l, maxW)
+		}
+	}
+	return m.theme.modalBox.Width(min(88, maxW+4)).Render(strings.Join(rawLines, "\n"))
 }
 
 func (m *Model) renderTemplatePickerModal() string {
 	var lines []string
 	lines = append(lines, m.theme.sectionTitle.Render("Insert Template"), "")
-	for i, t := range m.templates {
+	maxRows := max(2, m.height-12)
+	start, end := visibleWindow(len(m.templates), m.tplPickIdx, maxRows)
+	for i := start; i < end; i++ {
+		t := m.templates[i]
 		line := fmt.Sprintf("%-18s  %s", truncate(t.Name, 18), truncate(strings.ReplaceAll(t.Body, "\n", " "), 36))
 		if i == m.tplPickIdx {
 			lines = append(lines, m.theme.itemSelected.Render(line))
@@ -705,19 +755,17 @@ func (m *Model) buildQuickSnippets() (py, curlCmd string) {
 }
 
 func (m *Model) renderSnippetModal() string {
+	modalW := min(80, max(50, m.width-6))
 	py, curlCmd := m.buildQuickSnippets()
 	lines := []string{
 		m.theme.sectionTitle.Render("Quick Connect Snippets"),
-		"",
 		m.theme.keyHint.Render("[1 / y] Python (openai SDK):"),
-		py,
-		"",
+		truncate(strings.ReplaceAll(py, "\n", "  "), modalW-6),
 		m.theme.keyHint.Render("[2] curl:"),
-		curlCmd,
-		"",
+		wrapText(curlCmd, modalW-6),
 		m.theme.muted.Render("1 / y copy Python · 2 copy curl · Esc close"),
 	}
-	return m.theme.modalBox.Width(min(84, max(50, m.width-6))).Render(strings.Join(lines, "\n"))
+	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }
 
 func (m *Model) renderExportModal() string {
@@ -787,10 +835,24 @@ func wrapText(s string, width int) string {
 		}
 		for len([]rune(para)) > width {
 			r := []rune(para)
-			out = append(out, string(r[:width]))
-			para = string(r[width:])
+			split := -1
+			for i := min(width, len(r)-1); i > 0; i-- {
+				if r[i] == ' ' {
+					split = i
+					break
+				}
+			}
+			if split > 0 {
+				out = append(out, strings.TrimRight(string(r[:split]), " "))
+				para = strings.TrimLeft(string(r[split+1:]), " ")
+			} else {
+				out = append(out, string(r[:width]))
+				para = string(r[width:])
+			}
 		}
-		out = append(out, para)
+		if para != "" {
+			out = append(out, para)
+		}
 	}
 	return strings.Join(out, "\n")
 }
