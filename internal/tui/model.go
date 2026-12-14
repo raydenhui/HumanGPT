@@ -2,7 +2,9 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/raydenhui/HumanGPT/internal/client"
 	"github.com/raydenhui/HumanGPT/internal/openai"
+	"github.com/raydenhui/HumanGPT/internal/schema"
 )
 
 const (
@@ -46,6 +49,7 @@ type deltaWork struct {
 type submitWork struct {
 	requestID string
 	text      string
+	toolCalls []openai.ToolCall
 }
 
 // Model is the Bubble Tea state for the operator UI.
@@ -79,10 +83,12 @@ type Model struct {
 	showRaw  bool
 	viewport viewport.Model
 
-	composer  textarea.Model
-	composing bool
-	drafts    map[string]string
-	locked    map[string]string
+	composer    textarea.Model
+	composing   bool
+	drafts      map[string]string
+	locked      map[string]string
+	stagedCalls map[string][]openai.ToolCall
+	toolModal   toolModal
 
 	deltaQueue    []deltaWork
 	deltaInFlight bool
@@ -170,6 +176,7 @@ func New(opts Options) *Model {
 		composer:       comp,
 		drafts:         map[string]string{},
 		locked:         map[string]string{},
+		stagedCalls:    map[string][]openai.ToolCall{},
 		tplNameInput:   tplName,
 		tplBodyInput:   tplBody,
 		modelIDInput:   modelID,
@@ -475,9 +482,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pendingSubmit != nil {
 			sub := m.pendingSubmit
 			m.pendingSubmit = nil
-			return m, m.sendAnswer(sub.requestID, sub.text)
+			return m, m.sendAnswer(sub.requestID, sub.text, sub.toolCalls)
 		}
 		return m, nil
+
+	case editorFinishedMsg:
+		raw, readErr := os.ReadFile(msg.path)
+		_ = os.Remove(msg.path)
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		if readErr != nil {
+			return m, m.setToast(readErr.Error(), true)
+		}
+		m.toolModal.rawMode = true
+		m.toolModal.validationErrs = nil
+		m.toolModal.rawInput.SetValue(strings.TrimSpace(string(raw)))
+		m.toolModal.rawInput.Focus()
+		return m, m.setToast("Loaded JSON from editor", false)
 
 	case actionDoneMsg:
 		m.submitting = false
@@ -488,6 +510,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.clearID != "" {
 				delete(m.drafts, msg.clearID)
 				delete(m.locked, msg.clearID)
+				delete(m.stagedCalls, msg.clearID)
 				if sel := m.selectedItem(); sel != nil && sel.ID == msg.clearID {
 					m.composer.SetValue("")
 				}
@@ -592,6 +615,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.toolModal.open {
+		return m.handleToolModalKey(msg)
+	}
 	if m.tplPicking {
 		return m.handleTemplatePickerKey(msg)
 	}
@@ -693,6 +719,10 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.tplPicking = true
 		m.tplPickIdx = clampIdx(m.tplPickIdx, len(m.templates))
+	case "t":
+		return m, m.openToolModal()
+	case "G":
+		return m, m.generateResponseSkeleton()
 	case "r":
 		m.showRaw = !m.showRaw
 		m.refreshViewport()
@@ -809,6 +839,9 @@ func (m *Model) handleComposerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.tplPicking = true
 		m.tplPickIdx = clampIdx(m.tplPickIdx, len(m.templates))
 		return m, nil
+	}
+	if msg.Type == tea.KeyCtrlG {
+		return m, m.generateResponseSkeleton()
 	}
 
 	var cmd tea.Cmd
@@ -1165,6 +1198,34 @@ func (m *Model) dropQueuedFor(requestID string) {
 	}
 }
 
+func (m *Model) generateResponseSkeleton() tea.Cmd {
+	sel := m.selectedItem()
+	if sel == nil {
+		return nil
+	}
+	if m.detail == nil || m.detail.Request.ID != sel.ID {
+		return m.setToast("Loading request...", false)
+	}
+	rf := openai.ParseResponseFormat(m.detail.Summary.ResponseFormat)
+	if rf.Kind == "" {
+		return m.setToast("Request has no response_format schema", true)
+	}
+	skel := "{\n  \n}"
+	if rf.Kind == "json_schema" {
+		gen, err := schema.GenerateJSON(rf.Schema, true)
+		if err != nil {
+			return m.setToast(err.Error(), true)
+		}
+		skel = gen
+	}
+	m.drafts[sel.ID] = skel
+	m.composing = true
+	m.composer.Focus()
+	m.composer.SetValue(skel)
+	m.composer.CursorEnd()
+	return tea.Batch(textarea.Blink, m.setToast("Generated JSON skeleton", false))
+}
+
 func (m *Model) submitComposer() tea.Cmd {
 	sel := m.selectedItem()
 	if sel == nil || m.submitting {
@@ -1175,23 +1236,66 @@ func (m *Model) submitComposer() tea.Cmd {
 	if m.isLiveWordChunk(sel) {
 		text = m.locked[sel.ID] + FinishTail(tail)
 	}
+
+	staged := m.stagedCalls[sel.ID]
+	if m.detail != nil && m.detail.Request.ID == sel.ID {
+		choice := openai.ParseToolChoice(m.detail.Summary.ToolChoice)
+		if len(staged) == 0 {
+			if choice.Mode == openai.ToolChoiceRequired || choice.Mode == openai.ToolChoiceSpecific {
+				return m.setToast("Tool call required (press t to add one)", true)
+			}
+			rf := openai.ParseResponseFormat(m.detail.Summary.ResponseFormat)
+			if rf.Kind == "json_object" && !json.Valid([]byte(strings.TrimSpace(text))) {
+				return m.setToast("Response must be valid JSON (response_format: json_object)", true)
+			}
+			if rf.Kind == "json_schema" {
+				if errs := schema.Validate(rf.Schema, text); len(errs) > 0 {
+					return m.setToast("Schema error: "+errs[0], true)
+				}
+			}
+		} else if choice.Mode == openai.ToolChoiceSpecific {
+			matched := false
+			for _, c := range staged {
+				if c.Name == choice.ForcedTool {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return m.setToast("tool_choice requires "+choice.ForcedTool, true)
+			}
+		}
+	}
+
 	m.submitting = true
 	m.composing = false
 	m.composer.Blur()
 
 	if m.isLiveWordChunk(sel) && (m.deltaInFlight || len(m.deltaQueue) > 0) {
-		m.pendingSubmit = &submitWork{requestID: sel.ID, text: text}
+		m.pendingSubmit = &submitWork{
+			requestID: sel.ID,
+			text:      text,
+			toolCalls: append([]openai.ToolCall(nil), staged...),
+		}
 		return nil
 	}
-	return m.sendAnswer(sel.ID, text)
+	return m.sendAnswer(sel.ID, text, staged)
 }
 
-func (m *Model) sendAnswer(id, text string) tea.Cmd {
+func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall) tea.Cmd {
 	c, base := m.client, m.ctx
+	inputs := make([]client.ToolCallInput, 0, len(calls))
+	for _, tc := range calls {
+		inputs = append(inputs, client.ToolCallInput{
+			ID:        tc.ID,
+			Name:      tc.Name,
+			Arguments: json.RawMessage(tc.Arguments),
+		})
+	}
 	return func() tea.Msg {
 		ctx, cancel := opContext(base)
 		defer cancel()
-		err := c.Answer(ctx, id, client.AnswerInput{Text: text})
+		err := c.Answer(ctx, id, client.AnswerInput{Text: text, ToolCalls: inputs})
 		return actionDoneMsg{toast: fmt.Sprintf("Answered %s", shortID(id)), err: err, refresh: true, clearID: id}
 	}
 }
