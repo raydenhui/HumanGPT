@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/raydenhui/HumanGPT/internal/openai"
+	"github.com/raydenhui/HumanGPT/internal/rules"
 )
 
 // Error is an error returned by the operator API.
@@ -45,6 +46,7 @@ type Meta struct {
 	APIKeyMode      string       `json:"api_key_mode"`
 	RequestTimeoutS int          `json:"request_timeout_s"`
 	OperatorCount   int          `json:"operators"`
+	AutoRules       int          `json:"auto_rules"`
 }
 
 // Settings are the operator-editable defaults.
@@ -85,12 +87,13 @@ type RequestItem struct {
 
 // RequestDetail is returned by GET /api/requests/{id}.
 type RequestDetail struct {
-	Request  RequestItem     `json:"request"`
-	Summary  openai.Summary  `json:"summary"`
-	Body     json.RawMessage `json:"body"`
-	Response json.RawMessage `json:"response"`
-	Answer   json.RawMessage `json:"answer"`
-	Emitted  string          `json:"emitted"`
+	Request    RequestItem       `json:"request"`
+	Summary    openai.Summary    `json:"summary"`
+	Body       json.RawMessage   `json:"body"`
+	Response   json.RawMessage   `json:"response"`
+	Answer     json.RawMessage   `json:"answer"`
+	Emitted    string            `json:"emitted"`
+	Suggestion *rules.Suggestion `json:"suggestion,omitempty"`
 }
 
 // Template is a saved canned reply.
@@ -105,9 +108,14 @@ type Template struct {
 type AnswerInput struct {
 	Operator     string          `json:"operator,omitempty"`
 	Text         string          `json:"text"`
+	Refusal      string          `json:"refusal,omitempty"`
 	ToolCalls    []ToolCallInput `json:"tool_calls,omitempty"`
 	FinishReason string          `json:"finish_reason,omitempty"`
+	ChunkDelayMS int             `json:"chunk_delay_ms,omitempty"`
 }
+
+// ErrorInput is the body of POST /api/requests/{id}/error.
+type ErrorInput = openai.InjectError
 
 // ToolCallInput is one tool call in an AnswerInput.
 type ToolCallInput struct {
@@ -289,6 +297,11 @@ func (c *Client) Discard(ctx context.Context, id string) error {
 // Timeout forces a pending request to time out (504 to the parked client).
 func (c *Client) Timeout(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/requests/"+url.PathEscape(id)+"/timeout", nil, nil)
+}
+
+// InjectError terminates a pending request with a custom HTTP/stream error.
+func (c *Client) InjectError(ctx context.Context, id string, in ErrorInput) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/requests/"+url.PathEscape(id)+"/error", in, nil)
 }
 
 // Requeue puts a finished request back into the pending queue.
