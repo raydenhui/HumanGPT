@@ -184,9 +184,13 @@ func TestTemplatesSettingsAndModels(t *testing.T) {
 	if err != nil || s.StreamMode != "word-chunk" {
 		t.Fatalf("settings=%+v err=%v", s, err)
 	}
-	updated, err := e.c.PutSettings(ctx, Settings{StreamMode: "once", ChunkDelayMS: 50})
-	if err != nil || updated.StreamMode != "once" || updated.ChunkDelayMS != 50 {
+	updated, err := e.c.PutSettings(ctx, Settings{StreamMode: "once", ChunkDelayMS: 50, APIKey: "sk-client-1"})
+	if err != nil || updated.StreamMode != "once" || updated.ChunkDelayMS != 50 || updated.APIKey != "sk-client-1" {
 		t.Fatalf("updated=%+v err=%v", updated, err)
+	}
+	got, err := e.c.GetSettings(ctx)
+	if err != nil || got.APIKey != "sk-client-1" {
+		t.Fatalf("got=%+v err=%v", got, err)
 	}
 
 	if err := e.c.SaveModel(ctx, "team/gpt-x", "Team model", json.RawMessage(`{"in":1}`)); err != nil {
