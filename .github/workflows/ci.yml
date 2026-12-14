@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Lint and test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+
+      - name: Lint
+        run: python -m ruff check .
+
+      - name: Test
+        run: python -m pytest -q --junitxml=test-results.xml
+
+      - name: Check the test count did not drop
+        # A green run proves the tests that ran passed. It does not prove any ran.
+        # This fails when fewer tests ran than the floor, so a pull request that
+        # deletes or skips tests cannot pass on a smaller suite.
+        env:
+          MINIMUM_PYTHON_TESTS: "269"
+        run: |
+          python - <<'EOF'
+          import os
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("test-results.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          ran = sum(int(s.get("tests", 0)) - int(s.get("skipped", 0)) for s in suites)
+          floor = int(os.environ["MINIMUM_PYTHON_TESTS"])
+          print(f"Python tests run: {ran} (floor: {floor})")
+          if ran < floor:
+              raise SystemExit(
+                  f"Only {ran} tests ran, below the floor of {floor}. "
+                  "A test was deleted or skipped. Raise the floor when tests are added."
+              )
+          EOF
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-py${{ matrix.python-version }}
+          path: test-results.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ui:
+    name: UI unit tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test
+        # The tests cover plain JS modules and use only node:test, so no npm install.
+        working-directory: ui
+        run: node --test --test-reporter=tap src/ | tee ../ui-tests.tap
+
+      - name: Check the test count did not drop
+        env:
+          MINIMUM_UI_TESTS: "22"
+        run: |
+          passed=$(awk '/^# pass /{print $3}' ui-tests.tap)
+          echo "UI tests passed: ${passed:-0} (floor: $MINIMUM_UI_TESTS)"
+          if [[ "${passed:-0}" -lt "$MINIMUM_UI_TESTS" ]]; then
+            echo "Fewer UI tests passed than the floor. Raise the floor when tests are added." >&2
+            exit 1
+          fi
+
+  package:
+    name: Build package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          python -m twine check dist/*
+
+      - name: Check the wheel serves the UI
+        # The app serves the committed UI build from package data. A wheel without
+        # it installs fine but shows a blank page, so start it and fetch the shell.
+        run: |
+          python -m venv /tmp/wheel-env
+          /tmp/wheel-env/bin/pip install dist/*.whl httpx
+          cd /tmp
+          /tmp/wheel-env/bin/python - <<'EOF'
+          import json
+          import pathlib
+          import tempfile
+
+          from fastapi.testclient import TestClient
+
+          from humangpt.app import create_app
+          from humangpt.config import Settings
+
+          tmp = pathlib.Path(tempfile.mkdtemp())
+          models = tmp / "models.json"
+          models.write_text(json.dumps({"models": [{"id": "human-gpt"}]}))
+          app = create_app(Settings(db_path=tmp / "ci.db", models_config=models))
+          with TestClient(app) as client:
+              shell = client.get("/")
+              assert shell.status_code == 200 and '<div id="root">' in shell.text, shell.text[:200]
+              assert client.get("/v1/models").json()["data"][0]["id"] == "human-gpt"
+          print("Wheel serves the UI shell and /v1/models.")
+          EOF
