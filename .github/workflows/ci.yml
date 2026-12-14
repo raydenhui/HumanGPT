@@ -88,8 +88,11 @@ jobs:
 
       - name: Test
         # The tests cover plain JS modules and use only node:test, so no npm install.
+        # List the files: Node before 23 does not accept a folder.
         working-directory: ui
-        run: node --test --test-reporter=tap src/ | tee ../ui-tests.tap
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap src/*.test.js | tee ../ui-tests.tap
 
       - name: Check the test count did not drop
         env:
