@@ -1,36 +1,18 @@
-.PHONY: install run test test-ui lint build-ui build go-build go-test test-compat test-install
+.PHONY: build run serve lint test test-compat test-install go-build go-test
 
-# Convenience wrapper. For a one-command install without touching your system
-# Python, prefer:   pipx run humangpt
-install:
-	python -m pip install -e ".[dev]"
-
-run:
-	python -m humangpt
-
-test:
-	python -m pytest -q
-	$(MAKE) test-ui
-
-test-ui:
-	cd ui && npm install --no-audit --no-fund && npm test
-
-lint:
-	python -m ruff check .
-
-build-ui:
-	cd ui && npm install --no-audit --no-fund && npm run build
-
-build: build-ui
-	python -m pip install --upgrade build twine
-	python -m build
-	python -m twine check dist/*
-	python -m twine upload dist/*
-
-go-build:
+build:
 	CGO_ENABLED=0 go build -o bin/humangpt ./cmd/humangpt
 
-go-test:
+run:
+	go run ./cmd/humangpt
+
+serve:
+	go run ./cmd/humangpt serve
+
+lint:
+	test -z "$$(gofmt -l cmd internal)" && go vet ./...
+
+test:
 	go vet ./... && go test -race -count=1 ./...
 
 test-compat:
@@ -38,3 +20,7 @@ test-compat:
 
 test-install:
 	sh -n install.sh && bash scripts/test_install.sh
+
+go-build: build
+
+go-test: test

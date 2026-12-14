@@ -68,19 +68,19 @@ The same request and answer always give the same numbers, so tests can assert on
 `stream: true` requests are still parked and answered by a human. The response headers are sent
 when the first frame is ready, not when the request arrives.
 
-There are two delivery modes. The default is set on the **Settings** page, and a request can
+There are two delivery modes. The default is set in the **Settings** tab, and a request can
 override it with `stream_mode`.
 
 - **`word-chunk`** (default): each word the operator finishes (a word followed by a space or a
-  newline) is sent to the client at once and then locked in the answer box. `Shift+Enter` or
-  **Finish response** sends the end of the stream. `MOCK_STREAM_CHUNK_DELAY_MS` slows the pace.
+  newline) is sent to the client at once and then locked in the reply box. `Ctrl+S` or `Alt+Enter`
+  sends the end of the stream. `MOCK_STREAM_CHUNK_DELAY_MS` slows the pace.
   - Each separator is sent once. Typing `1 2 3 4 5` streams the deltas
     `["1", " 2", " 3", " 4", " 5"]`. A trailing separator is trimmed when the operator finishes.
-    The lock logic lives in `ui/src/wordlock.js`.
+    The lock logic lives in `internal/tui/wordlock.go`.
   - If the client got only part of the answer as live deltas, the rest is sent before the final
     frames. The text the client builds up always equals the final answer.
-- **`once`**: the operator types freely and clicks **Submit**. The whole answer goes out as one
-  delta.
+- **`once`**: the operator types freely and presses `Ctrl+S` or `Alt+Enter`. The whole answer
+  goes out as one delta.
 
 ### Chat completions frames
 
@@ -127,5 +127,4 @@ out as a message item at `output_index` 0 and the function call follows at `outp
 The official `openai` Python SDK reads all of these without errors. Operators and rules can also
 inject custom HTTP statuses (`429` with `Retry-After`, `500`, `400`, `401`), `content_filter`
 refusals, `length` finishes, slow streams, or mid-stream drops. See
-[docs/automation.md](automation.md), `compat/test_sdk_compat.py`, and
-`tests/test_sdk_integration.py`.
+[docs/automation.md](automation.md) and `compat/test_sdk_compat.py`.

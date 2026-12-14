@@ -4,7 +4,7 @@ project_name: humangpt
 
 before:
   hooks:
-    - go mod tidy
+    - go mod download
 
 builds:
   - id: humangpt

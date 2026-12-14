@@ -1,12 +1,12 @@
 """How to point the official openai-python SDK at HumanGPT.
 
-Run the server first (``humangpt``), then in *another* terminal:
+Run the server and TUI first (``humangpt``), then in *another* terminal:
 
     python examples/sdk_quickstart.py
 
-Each call parks a request in the operator web UI (http://127.0.0.1:8000/).
-Answer them there — type your reply (or flag a tool call) and the parked
-client call completes.
+Each call parks a request in the TUI Queue tab.
+Answer them there — press Enter to type a reply (or ``t`` for a tool call)
+and the parked client call completes.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ client = OpenAI(
 )
 
 print("== 1) normal chat ==")
-print("   -> open http://127.0.0.1:8000/ and answer it")
+print("   -> in the TUI Queue tab, press Enter, type a reply, and press Ctrl+S")
 completion = client.chat.completions.create(
     model="human-gpt",
     messages=[
@@ -33,7 +33,7 @@ print(f"   assistant: {completion.choices[0].message.content!r}")
 print(f"   finish_reason: {completion.choices[0].finish_reason}  usage: {completion.usage.model_dump()}")
 
 print("\n== 2) streaming chat ==")
-print("   -> answer the next request in the UI")
+print("   -> press Enter and type words (sent live in word-chunk mode), then Ctrl+S")
 stream = client.chat.completions.create(
     model="human-gpt",
     messages=[{"role": "user", "content": "Count to three."}],
@@ -46,8 +46,7 @@ for chunk in stream:
 print("   streamed:", repr("".join(pieces)))
 
 print("\n== 3) tool call ==")
-print("   -> answer with 'this reply is a tool_call', name=get_weather, "
-      'arguments={"city": "Paris"}')
+print("   -> press t in the Queue tab to pick get_weather, fill city=Paris, and press Ctrl+S")
 completion = client.chat.completions.create(
     model="human-gpt",
     messages=[{"role": "user", "content": "Weather in Paris?"}],
@@ -72,7 +71,7 @@ print(f"   finish_reason={completion.choices[0].finish_reason}")
 print(f"   tool call: {call.function.name}({json.dumps(json.loads(call.function.arguments))})")
 
 print("\n== 4) Responses API ==")
-print("   -> answer the responses request in the UI")
+print("   -> answer the responses request in the TUI Queue tab")
 response = client.responses.create(
     model="human-gpt",
     instructions="Be terse.",
@@ -87,4 +86,4 @@ text = "".join(
 )
 print(f"   response: {text!r}")
 
-print("\nAll four flows completed. Check /history in the UI for the audit trail.")
+print("\nAll four flows completed. Press 2 in the TUI for the History tab audit trail.")

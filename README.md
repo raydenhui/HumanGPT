@@ -32,9 +32,6 @@ fixtures), and the caller gets the exact OpenAI wire format back.
 - **OpenAI wire compatibility:** `/v1/models`, `/v1/chat/completions`, `/v1/responses`,
   `/v1/completions`, and `/v1/embeddings`, tested against the official `openai` Python SDK.
 
-> Note: The legacy Python + React web server is still present on `main` during the v2 transition
-> and will be retired in the final cleanup stage.
-
 ## Install
 
 ```sh
@@ -74,14 +71,16 @@ See [`examples/sdk_quickstart.py`](examples/sdk_quickstart.py) and
 - [API reference](docs/api.md): `/v1` routes, errors, usage estimate, and streaming formats
 - [Operator API](docs/operator-api.md): `/api/*` JSON and SSE routes for `humangpt attach`
 - [Configuration](docs/configuration.md): environment variables, CLI flags, and security
-- [Testing](docs/testing.md): Go tests, SDK compat suite, Python/UI tests, and CI
+- [Architecture](docs/architecture.md): package layout, data model, request states, and adding endpoints
+- [Testing](docs/testing.md): Go tests, SDK compat suite, installer checks, and CI
 - [AGENTS.md](AGENTS.md): guide for contributors and coding agents
 
 ## Development
 
 ```sh
-make go-build        # build static binary to bin/humangpt
-make go-test         # go vet + go test -race
+make build           # build static binary to bin/humangpt
+make lint            # gofmt check + go vet
+make test            # go vet + go test -race
 make test-compat     # run openai-python SDK suite against Go binary
 make test-install    # verify install.sh against a local archive + checksums
 ```

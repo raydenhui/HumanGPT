@@ -2,9 +2,6 @@
 .github
 .venv
 venv
-humangpt
-ui
-tests
 compat
 docs
 data
@@ -18,4 +15,3 @@ scripts
 __pycache__
 .pytest_cache
 .ruff_cache
-*.egg-info

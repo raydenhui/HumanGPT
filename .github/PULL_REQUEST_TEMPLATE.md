@@ -4,15 +4,14 @@
 
 ## Verification
 
-- [ ] `make lint` passes
-- [ ] `python -m pytest -q` passes
-- [ ] `make test-ui` passes (if `ui/` changed)
-- [ ] Checked by hand against a running server (or not needed for this change)
+- [ ] `make lint` passes (`gofmt -l cmd internal` empty and `go vet ./...`)
+- [ ] `make test` passes (`go test -race -count=1 ./...`)
+- [ ] `make test-compat` passes against a built binary
+- [ ] `make test-install` passes (if `install.sh` or packaging changed)
 
 ## Checklist (check what applies)
 
-- [ ] Added or updated unit/integration tests for testable logic
-- [ ] Raised `MINIMUM_PYTHON_TESTS` / `MINIMUM_UI_TESTS` in `.github/workflows/ci.yml` if tests were added
-- [ ] Rebuilt and committed `humangpt/web/static/dist` with `make build-ui` (if `ui/src` changed)
+- [ ] Added or updated Go unit/integration/compat tests for testable logic
+- [ ] Raised `MINIMUM_GO_TESTS` / `MINIMUM_COMPAT_TESTS` in `.github/workflows/ci.yml` if tests were added
 - [ ] Updated `README.md` and the doc in `docs/` that owns the behaviour (if behaviour or setup changed)
-- [ ] Wire formats still work with the official `openai` SDK (`tests/test_sdk_integration.py`)
+- [ ] Wire formats still work with the official `openai` SDK (`compat/test_sdk_compat.py`)

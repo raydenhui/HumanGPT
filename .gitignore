@@ -1,7 +1,6 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-build/
 .venv/
 venv/
 .pytest_cache/
@@ -12,14 +11,6 @@ venv/
 *.sqlite3
 data/
 .DS_Store
-
-# React SPA build artifacts (the built dist IS committed for serving; only
-# node_modules is ignored)
-ui/node_modules/
-.humangpt-ui-build/
-# vite SSR scratch (local debug only)
-ui/.ssr-tmp/
-.coverage
 *.db-wal
 *.db-shm
 /bin/

@@ -456,26 +456,21 @@ class TestRulesEngine:
     def server_env(self, tmp_path):
         rules = tmp_path / "rules.yaml"
         rules.write_text(
-            "\n".join(
-                [
-                    "unmatched: error",
-                    "rules:",
-                    "  - name: ping",
-                    "    mode: auto",
-                    "    match:",
-                    '      user_regex: "^ping (.+)$"',
-                    "    reply:",
-                    '      text: "pong {{match.1}}"',
-                    "  - name: weather",
-                    "    mode: auto",
-                    "    match:",
-                    "      has_tool: get_weather",
-                    "    tool_call:",
-                    "      name: get_weather",
-                    "      auto_args: true",
-                ]
-            )
-            + "\n"
+            "unmatched: error\n"
+            "rules:\n"
+            "  - name: ping\n"
+            "    mode: auto\n"
+            "    match:\n"
+            '      user_regex: "^ping (.+)$"\n'
+            "    reply:\n"
+            '      text: "pong {{match.1}}"\n'
+            "  - name: weather\n"
+            "    mode: auto\n"
+            "    match:\n"
+            "      has_tool: get_weather\n"
+            "    tool_call:\n"
+            "      name: get_weather\n"
+            "      auto_args: true\n"
         )
         return {"RULES_FILE": str(rules)}
 
