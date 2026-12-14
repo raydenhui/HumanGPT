@@ -3,11 +3,14 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/raydenhui/HumanGPT/internal/client"
 )
 
 func buildLargeToolRequestBody(numTools, descLines, promptLines int) string {
@@ -134,9 +137,9 @@ func TestAllViewsAndModalsFitWithinTerminalBounds(t *testing.T) {
 	h.drive(h.m.Init())
 
 	// Populate long templates and many models to stress list windowing.
-	for i := 0; i < 15; i++ {
-		_ = h.c.SaveTemplate(t.Context(), fmt.Sprintf("tpl-%02d", i), "Sample body text")
-		_ = h.c.SaveModel(t.Context(), fmt.Sprintf("org/model-%02d", i), "Model description", nil)
+	for i := 0; i < 25; i++ {
+		_ = h.c.SaveTemplate(t.Context(), fmt.Sprintf("tpl-%02d", i), "Sample body text\nsecond line")
+		_ = h.c.SaveModel(t.Context(), fmt.Sprintf("org/model-%02d", i), "Model description\nextra line", nil)
 	}
 	h.drive(h.m.loadTemplates())
 	h.drive(h.m.loadSettings())
@@ -178,4 +181,147 @@ func TestAllViewsAndModalsFitWithinTerminalBounds(t *testing.T) {
 
 	_ = h.c.Discard(t.Context(), h.m.pending[0].ID)
 	(<-ch).Body.Close()
+}
+
+func TestHistoryAndQueueListPaginationAndBounds(t *testing.T) {
+	h := newTUIHarness(t)
+
+	// Populate 25 completed requests in History with multiline + wide CJK snippets.
+	for i := 0; i < 25; i++ {
+		prompt := fmt.Sprintf("hist-item-%02d 你好世界測試長字串這裡有多餘的寬字元\nsecond line\tmore details %02d", i, i)
+		body, _ := json.Marshal(map[string]any{
+			"model":    "human-gpt",
+			"messages": []map[string]string{{"role": "user", "content": prompt}},
+		})
+		ch := h.park("/v1/chat/completions", string(body))
+		items, err := h.c.ListRequests(t.Context(), false, "", 10)
+		if err != nil || len(items) == 0 {
+			t.Fatalf("failed to list parked history setup request %d: %v", i, err)
+		}
+		if i%2 == 0 {
+			if err := h.c.Answer(t.Context(), items[0].ID, client.AnswerInput{Text: fmt.Sprintf("answer-%02d", i)}); err != nil {
+				t.Fatalf("answer failed: %v", err)
+			}
+		} else {
+			if err := h.c.Discard(t.Context(), items[0].ID); err != nil {
+				t.Fatalf("discard failed: %v", err)
+			}
+		}
+		if resp := <-ch; resp != nil {
+			resp.Body.Close()
+		}
+	}
+
+	// Also park 15 pending requests in Queue with multiline + wide CJK snippets.
+	var pendingChans []<-chan *http.Response
+	for i := 0; i < 15; i++ {
+		prompt := fmt.Sprintf("queue-item-%02d 測試中文寬度邊界與多行換行\nline2", i)
+		body, _ := json.Marshal(map[string]any{
+			"model":    "human-gpt",
+			"messages": []map[string]string{{"role": "user", "content": prompt}},
+		})
+		ch := make(chan *http.Response, 1)
+		go func(payload string) {
+			resp, err := http.Post(h.ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(payload))
+			if err != nil {
+				ch <- nil
+				return
+			}
+			ch <- resp
+		}(string(body))
+		pendingChans = append(pendingChans, ch)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if n, _ := h.st.CountPending(); n >= i+1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("pending request %d never appeared in store", i)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	defer func() {
+		for _, it := range h.m.pending {
+			_ = h.c.Discard(t.Context(), it.ID)
+		}
+		for _, ch := range pendingChans {
+			if resp := <-ch; resp != nil {
+				resp.Body.Close()
+			}
+		}
+	}()
+
+	h.drive(h.m.Init())
+
+	for _, sz := range []struct{ w, h int }{{80, 24}, {100, 28}, {120, 34}} {
+		_, _ = h.m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+
+		// Tab 2 History: start at index 0 cleanly bounded.
+		h.sendKey(keyChar("2"))
+		for h.m.historyIdx > 0 {
+			h.sendKey(keyChar("k"))
+		}
+		histTop := h.m.View()
+		assertViewFits(t, fmt.Sprintf("history_top_%dx%d", sz.w, sz.h), histTop, sz.h)
+		if !strings.Contains(histTop, "HumanGPT") {
+			t.Fatalf("history top header overflowed off screen at %dx%d:\n%s", sz.w, sz.h, histTop)
+		}
+		if !strings.Contains(histTop, "HISTORY (25)") {
+			t.Fatalf("expected HISTORY (25) header at %dx%d:\n%s", sz.w, sz.h, histTop)
+		}
+
+		// Scroll down 15 items with 'j': top header remains intact and selected item is visible.
+		for i := 0; i < 15; i++ {
+			h.sendKey(keyChar("j"))
+		}
+		histMid := h.m.View()
+		assertViewFits(t, fmt.Sprintf("history_mid_%dx%d", sz.w, sz.h), histMid, sz.h)
+		if !strings.Contains(histMid, "HumanGPT") {
+			t.Fatalf("history mid header overflowed off screen at %dx%d:\n%s", sz.w, sz.h, histMid)
+		}
+		if sel := h.m.selectedItem(); sel == nil || !strings.Contains(histMid, shortID(sel.ID)) {
+			t.Fatalf("expected scrolled history item to be visible at %dx%d", sz.w, sz.h)
+		}
+
+		// Scroll all the way to the bottom of History.
+		for i := 0; i < 15; i++ {
+			h.sendKey(keyChar("j"))
+		}
+		histBot := h.m.View()
+		assertViewFits(t, fmt.Sprintf("history_bot_%dx%d", sz.w, sz.h), histBot, sz.h)
+		if !strings.Contains(histBot, "HumanGPT") {
+			t.Fatalf("history bottom header overflowed off screen at %dx%d:\n%s", sz.w, sz.h, histBot)
+		}
+
+		// Filter active ('/') on History must not overflow narrow or wide screens.
+		h.sendKey(keyChar("/"))
+		histFilter := h.m.View()
+		assertViewFits(t, fmt.Sprintf("history_filter_%dx%d", sz.w, sz.h), histFilter, sz.h)
+		if !strings.Contains(histFilter, "HumanGPT") {
+			t.Fatalf("history filter header overflowed off screen at %dx%d:\n%s", sz.w, sz.h, histFilter)
+		}
+		h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
+
+		// Detail scroll focus ('Tab') on History.
+		h.sendKey(tea.KeyMsg{Type: tea.KeyTab})
+		assertViewFits(t, fmt.Sprintf("history_detail_focus_%dx%d", sz.w, sz.h), h.m.View(), sz.h)
+		h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
+
+		// Export modal ('E') on History.
+		h.sendKey(keyChar("E"))
+		assertViewFits(t, fmt.Sprintf("history_export_%dx%d", sz.w, sz.h), h.m.View(), sz.h)
+		h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
+
+		// Tab 1 Queue with 15 pending items + filter active.
+		h.sendKey(keyChar("1"))
+		queueView := h.m.View()
+		assertViewFits(t, fmt.Sprintf("queue_15_%dx%d", sz.w, sz.h), queueView, sz.h)
+		if !strings.Contains(queueView, "HumanGPT") || !strings.Contains(queueView, "QUEUE (15)") {
+			t.Fatalf("queue header overflowed or missing count at %dx%d:\n%s", sz.w, sz.h, queueView)
+		}
+		h.sendKey(keyChar("/"))
+		assertViewFits(t, fmt.Sprintf("queue_filter_%dx%d", sz.w, sz.h), h.m.View(), sz.h)
+		h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
+	}
 }

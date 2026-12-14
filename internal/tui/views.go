@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/raydenhui/HumanGPT/internal/client"
@@ -16,7 +17,7 @@ import (
 func (m *Model) resize() {
 	bodyH := max(6, m.height-4)
 	listW, detailW := m.paneWidths()
-	m.filterInput.Width = max(8, listW-8)
+	m.filterInput.Width = max(8, listW-10)
 	innerW := max(20, detailW-4)
 	paneH := m.detailPaneHeight(bodyH)
 	compH := 4
@@ -34,7 +35,7 @@ func (m *Model) resize() {
 
 func (m *Model) detailPaneHeight(bodyH int) int {
 	if max(30, m.width) < 90 {
-		listH := max(5, min(9, bodyH/3))
+		listH := max(6, min(9, bodyH/3))
 		return max(6, bodyH-listH)
 	}
 	return bodyH
@@ -264,7 +265,7 @@ func (m *Model) renderRequestsTab(bodyH int, isHistory bool) string {
 	}
 
 	if m.width < 90 {
-		listH := max(5, min(9, bodyH/3))
+		listH := max(6, min(9, bodyH/3))
 		detailH := max(6, bodyH-listH)
 		listPane := m.renderRequestList(items, idx, filter, title, listW, listH)
 		detailPane := m.renderRequestDetailPane(detailW, detailH, !isHistory)
@@ -278,29 +279,39 @@ func (m *Model) renderRequestsTab(bodyH int, isHistory bool) string {
 
 func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, title string, w, h int) string {
 	innerW := max(12, w-4)
+	innerH := max(1, h-2)
+	headLines := 1
+	if m.filtering {
+		headLines = 2
+	}
+	availLines := max(0, innerH-headLines)
+	maxRows := max(1, availLines/2)
+	start, end := visibleWindow(len(items), idx, maxRows)
+
 	var lines []string
 	head := m.theme.sectionTitle.Render(fmt.Sprintf("%s (%d)", title, len(items)))
+	if len(items) > maxRows {
+		head += m.theme.muted.Render(fmt.Sprintf(" %d-%d", start+1, end))
+	}
 	if filter != "" && !m.filtering {
 		head += " " + m.theme.muted.Render("["+filter+"]")
 	}
-	lines = append(lines, head)
+	lines = append(lines, truncate(head, innerW))
 	if m.filtering {
-		lines = append(lines, m.filterInput.View())
+		lines = append(lines, truncate(m.filterInput.View(), innerW))
 	}
 
-	maxRows := max(1, h-3-len(lines))
 	if len(items) == 0 {
 		empty := "Queue is empty. Waiting for /v1 calls..."
 		if title == "HISTORY" {
 			empty = "No finished requests yet."
 		}
-		lines = append(lines, "", m.theme.muted.Render(empty))
-	} else {
-		start := 0
-		if idx >= maxRows {
-			start = idx - maxRows + 1
+		if availLines >= 2 {
+			lines = append(lines, "", m.theme.muted.Render(truncate(empty, innerW)))
+		} else if availLines == 1 {
+			lines = append(lines, m.theme.muted.Render(truncate(empty, innerW)))
 		}
-		end := min(len(items), start+maxRows)
+	} else if availLines >= 2 {
 		for i := start; i < end; i++ {
 			it := items[i]
 			tag := "chat"
@@ -325,9 +336,10 @@ func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, t
 			if it.ClaimedBy != nil && *it.ClaimedBy != "" && it.State == store.StatePending {
 				line1 += " @" + *it.ClaimedBy
 			}
-			snip := it.Snippet
+			line1 = strings.Join(strings.Fields(line1), " ")
+			snip := strings.Join(strings.Fields(it.Snippet), " ")
 			if snip == "" {
-				snip = it.Model
+				snip = strings.Join(strings.Fields(it.Model), " ")
 			}
 			row := truncate(line1, innerW) + "\n" + m.theme.itemMeta.Render(truncate("  "+snip, innerW))
 			if i == idx {
@@ -337,6 +349,15 @@ func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, t
 			}
 			lines = append(lines, row)
 		}
+	} else if availLines == 1 {
+		i := clampIdx(idx, len(items))
+		it := items[i]
+		snip := strings.Join(strings.Fields(it.Snippet), " ")
+		if snip == "" {
+			snip = strings.Join(strings.Fields(it.Model), " ")
+		}
+		row := truncate(shortID(it.ID)+" "+snip, innerW)
+		lines = append(lines, m.theme.itemSelected.Width(innerW).Render(row))
 	}
 
 	return m.theme.paneStyle(!m.composing && !m.detailFocus).
@@ -390,9 +411,9 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 			}
 		}
 		if m.composing {
-			replyLabel = m.theme.sectionTitle.Render(replyLabel + " — typing")
+			replyLabel = m.theme.sectionTitle.Render(truncate(replyLabel+" — typing", innerW))
 		} else {
-			replyLabel = m.theme.muted.Render(replyLabel + " — Enter to type")
+			replyLabel = m.theme.muted.Render(truncate(replyLabel+" — Enter to type", innerW))
 		}
 		parts = append(parts, replyLabel)
 		if m.detail != nil && m.detail.Request.ID == sel.ID && m.detail.Suggestion != nil {
@@ -549,38 +570,38 @@ func (m *Model) renderDetailContent(w int) string {
 func (m *Model) renderTemplatesTab(bodyH int) string {
 	w := max(30, m.width-2)
 	innerW := max(20, w-2)
-	var b strings.Builder
-	b.WriteString(m.theme.sectionTitle.Render(fmt.Sprintf("Templates (%d)", len(m.templates))) + "\n\n")
+	paneH := max(4, bodyH-2)
+	lines := []string{
+		m.theme.sectionTitle.Render(truncate(fmt.Sprintf("Templates (%d)", len(m.templates)), innerW)),
+		"",
+	}
 	if len(m.templates) == 0 {
-		b.WriteString(m.theme.muted.Render("No templates saved yet. Press n to create one."))
+		lines = append(lines, m.theme.muted.Render(truncate("No templates saved yet. Press n to create one.", innerW)))
 	} else {
-		maxRows := max(2, bodyH-4)
+		maxRows := max(1, paneH-len(lines))
 		start, end := visibleWindow(len(m.templates), m.tplIdx, maxRows)
 		for i := start; i < end; i++ {
 			t := m.templates[i]
-			line := fmt.Sprintf("%-20s  %s", truncate(t.Name, 20), truncate(strings.ReplaceAll(t.Body, "\n", " "), max(10, innerW-24)))
+			bodyOneLine := strings.Join(strings.Fields(t.Body), " ")
+			line := truncate(fmt.Sprintf("%-20s  %s", truncate(t.Name, 20), truncate(bodyOneLine, max(10, innerW-24))), innerW)
 			if i == m.tplIdx {
-				b.WriteString(m.theme.itemSelected.Width(innerW).Render(line) + "\n")
+				lines = append(lines, m.theme.itemSelected.Width(innerW).Render(line))
 			} else {
-				b.WriteString(m.theme.itemNormal.Width(innerW).Render(line) + "\n")
+				lines = append(lines, m.theme.itemNormal.Width(innerW).Render(line))
 			}
 		}
 	}
-	return m.theme.paneFocused.Width(w).Height(max(4, bodyH-2)).Render(b.String())
+	return m.theme.paneFocused.Width(w).Height(paneH).Render(strings.Join(lines, "\n"))
 }
 
 func (m *Model) renderSettingsTab(bodyH int) string {
 	w := max(30, m.width-2)
 	innerW := max(20, w-2)
-	var b strings.Builder
-	b.WriteString(m.theme.sectionTitle.Render("Stream & Queue Settings") + "\n")
-	b.WriteString(fmt.Sprintf("  Default mode (m):     %s  %s\n", m.theme.keyHint.Render(m.settings.StreamMode), m.theme.muted.Render("(word-chunk / char-chunk / once)")))
-	b.WriteString(fmt.Sprintf("  Chunk delay (+/-, D): %d ms  %s\n", m.settings.ChunkDelayMS, m.theme.muted.Render("(presets: 0/150/300/500/1000)")))
+	paneH := max(4, bodyH-2)
 	timeoutLabel := fmt.Sprintf("%ds", m.settings.RequestTimeoutS)
 	if m.settings.RequestTimeoutS == 0 {
 		timeoutLabel = "disabled (0s)"
 	}
-	b.WriteString(fmt.Sprintf("  Request timeout (t):  %s\n", m.theme.keyHint.Render(timeoutLabel)))
 	themeLabel := m.settings.Theme
 	if themeLabel == "" {
 		themeLabel = "dark"
@@ -589,34 +610,41 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 	if m.settings.Bell {
 		bellLabel = "on"
 	}
-	b.WriteString(fmt.Sprintf("  Theme (p) / Bell (b): %s / %s\n\n", m.theme.keyHint.Render(themeLabel), m.theme.keyHint.Render(bellLabel)))
-
-	b.WriteString(m.theme.sectionTitle.Render("API Authentication & Connect") + "\n")
-	b.WriteString(fmt.Sprintf("  API key (a):          %s  %s\n", m.theme.keyHint.Render(m.displayAPIKey()), m.theme.muted.Render("(v show/hide · Y copy · c snippet)")))
+	rulesLine := fmt.Sprintf("  Rules (u pause, R):   %s", m.theme.muted.Render("none loaded (start with --rules <file>)"))
 	if m.meta != nil && m.meta.RulesFile != "" {
 		rulesStatus := "active"
 		if m.settings.RulesPaused {
 			rulesStatus = "paused"
 		}
-		b.WriteString(fmt.Sprintf("  Rules (u pause, R):   %s (%s · %d auto)\n", m.theme.keyHint.Render(rulesStatus), truncate(m.meta.RulesFile, max(16, innerW-40)), m.meta.AutoRules))
-	} else {
-		b.WriteString(fmt.Sprintf("  Rules (u pause, R):   %s\n", m.theme.muted.Render("none loaded (start with --rules <file>)")))
+		rulesLine = fmt.Sprintf("  Rules (u pause, R):   %s (%s · %d auto)", m.theme.keyHint.Render(rulesStatus), truncate(m.meta.RulesFile, max(16, innerW-40)), m.meta.AutoRules)
 	}
-	b.WriteString("\n")
 
-	b.WriteString(m.theme.sectionTitle.Render(fmt.Sprintf("Models (%d)", len(m.models))) + "\n")
-	maxModelRows := max(2, bodyH-15)
+	lines := []string{
+		m.theme.sectionTitle.Render(truncate("Stream & Queue Settings", innerW)),
+		truncate(fmt.Sprintf("  Default mode (m):     %s  %s", m.theme.keyHint.Render(m.settings.StreamMode), m.theme.muted.Render("(word-chunk / char-chunk / once)")), innerW),
+		truncate(fmt.Sprintf("  Chunk delay (+/-, D): %d ms  %s", m.settings.ChunkDelayMS, m.theme.muted.Render("(presets: 0/150/300/500/1000)")), innerW),
+		truncate(fmt.Sprintf("  Request timeout (t):  %s", m.theme.keyHint.Render(timeoutLabel)), innerW),
+		truncate(fmt.Sprintf("  Theme (p) / Bell (b): %s / %s", m.theme.keyHint.Render(themeLabel), m.theme.keyHint.Render(bellLabel)), innerW),
+		"",
+		m.theme.sectionTitle.Render(truncate("API Authentication & Connect", innerW)),
+		truncate(fmt.Sprintf("  API key (a):          %s  %s", m.theme.keyHint.Render(m.displayAPIKey()), m.theme.muted.Render("(v show/hide · Y copy · c snippet)")), innerW),
+		truncate(rulesLine, innerW),
+		"",
+		m.theme.sectionTitle.Render(truncate(fmt.Sprintf("Models (%d)", len(m.models)), innerW)),
+	}
+	maxModelRows := max(1, paneH-len(lines))
 	start, end := visibleWindow(len(m.models), m.settingsIdx, maxModelRows)
 	for i := start; i < end; i++ {
 		mod := m.models[i]
-		line := fmt.Sprintf("%-24s  %-10s  %s", truncate(mod.ID, 24), mod.OwnedBy, truncate(mod.Description, max(10, innerW-40)))
+		descOneLine := strings.Join(strings.Fields(mod.Description), " ")
+		line := truncate(fmt.Sprintf("%-24s  %-10s  %s", truncate(mod.ID, 24), mod.OwnedBy, truncate(descOneLine, max(10, innerW-40))), innerW)
 		if i == m.settingsIdx {
-			b.WriteString(m.theme.itemSelected.Width(innerW).Render(line) + "\n")
+			lines = append(lines, m.theme.itemSelected.Width(innerW).Render(line))
 		} else {
-			b.WriteString(m.theme.itemNormal.Width(innerW).Render(line) + "\n")
+			lines = append(lines, m.theme.itemNormal.Width(innerW).Render(line))
 		}
 	}
-	return m.theme.paneFocused.Width(w).Height(max(4, bodyH-2)).Render(b.String())
+	return m.theme.paneFocused.Width(w).Height(paneH).Render(strings.Join(lines, "\n"))
 }
 
 func (m *Model) renderHelpModal() string {
@@ -809,18 +837,48 @@ func (m *Model) overlay(_, modal string, w, h int) string {
 	return lipgloss.Place(max(20, w), max(6, h), lipgloss.Center, lipgloss.Center, modal)
 }
 
-func truncate(s string, maxLen int) string {
-	if maxLen <= 0 {
+func truncate(s string, maxWidth int) string {
+	if maxWidth <= 0 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= maxLen {
+	if lipgloss.Width(s) <= maxWidth {
 		return s
 	}
-	if maxLen == 1 {
+	if maxWidth == 1 {
 		return "…"
 	}
-	return string(r[:maxLen-1]) + "…"
+	var out strings.Builder
+	curW := 0
+	limit := maxWidth - 1
+	hasANSI := false
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			hasANSI = true
+			j := i + 2
+			for j < len(s) && !(s[j] >= '@' && s[j] <= '~') {
+				j++
+			}
+			if j < len(s) {
+				j++
+			}
+			out.WriteString(s[i:j])
+			i = j
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		rw := lipgloss.Width(string(r))
+		if curW+rw > limit {
+			break
+		}
+		out.WriteRune(r)
+		curW += rw
+		i += size
+	}
+	out.WriteString("…")
+	if hasANSI {
+		out.WriteString("\x1b[0m")
+	}
+	return out.String()
 }
 
 func wrapText(s string, width int) string {
