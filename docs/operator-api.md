@@ -46,8 +46,8 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 | `GET /api/templates` | Lists saved templates sorted by name (`{"templates": [...]}`). |
 | `PUT /api/templates/{name}` | Creates or replaces a template with `{"body": "..."}`. |
 | `DELETE /api/templates/{name}` | Deletes a template by name. |
-| `GET /api/settings` | Returns `{"stream_mode": "...", "stream_chunk_delay_ms": N}`. |
-| `PUT /api/settings` | Updates `stream_mode` (`word-chunk` or `once`) and `stream_chunk_delay_ms` (`0` to `10000`). |
+| `GET /api/settings` | Returns `{"stream_mode": "...", "stream_chunk_delay_ms": N, "api_key": "..."}`. |
+| `PUT /api/settings` | Updates `stream_mode` (`word-chunk` or `once`), `stream_chunk_delay_ms` (`0` to `10000`), and `api_key` (persisted in SQLite and applied live to `/v1/*`). |
 | `GET /api/models` | Lists the merged model catalog (`{"models": [...]}`). |
 | `PUT /api/models/{id...}` | Creates or updates model metadata with `{"description": "...", "pricing": ...}`. |
 | `DELETE /api/models/{id...}` | Deletes a stored model entry. |
