@@ -36,12 +36,17 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 
 ## Live typing (`word-chunk`, `char-chunk`, `once`)
 
+Press `m` in **1 Queue** (or **4 Settings**) to switch the stream typing mode for the current
+and future requests:
+
 - **`word-chunk` (streaming requests):** As you type, each completed word (followed by a space
-  or newline) locks in the "Sent" bar and streams immediately to the waiting client. Press
-  `Ctrl+S` or `Alt+Enter` to send any remaining text and finish the stream.
+  or newline) locks inline with a highlighted background and streams immediately to the waiting
+  client. Locked text and spaces stay visible in place and cannot be edited. Press `Ctrl+S` or
+  `Alt+Enter` to send any remaining text and finish the stream.
 - **`char-chunk` (streaming requests with typo grace delay):** Characters wait in the reply box
-  for `stream_chunk_delay_ms` (for example `150` or `300` ms) before locking and streaming. You can
-  press Backspace to fix wrong characters before the delay expires.
+  for `stream_chunk_delay_ms` (for example `150` or `300` ms) before locking inline with a
+  highlighted background and streaming. You can press Backspace to fix wrong characters before the
+  delay expires.
 - **`once` (or non-streaming requests):** Type freely and press `Ctrl+S` or `Alt+Enter` to
   send the full reply at once.
 
@@ -76,6 +81,7 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Global | `q`, `Ctrl+C` | Quit |
 | Queue | `j` / `k`, `↑` / `↓` | Move between pending requests |
 | Queue | `Enter`, `i` | Claim and focus the reply box |
+| Queue | `m` | Cycle stream mode (`word-chunk` → `char-chunk` → `once`) |
 | Queue | `t` | Open tool-call picker |
 | Queue | `e` | Open error and edge-case menu (`1`-`8` presets, or `9` for custom HTTP status / stream delay) |
 | Queue | `a` | Accept the current rule suggestion into the reply box (or inject suggested error) |

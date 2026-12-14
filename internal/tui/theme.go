@@ -22,6 +22,7 @@ type theme struct {
 	itemMeta         lipgloss.Style
 	muted            lipgloss.Style
 	lockedBox        lipgloss.Style
+	sentInline       lipgloss.Style
 	modalBox         lipgloss.Style
 	footerBar        lipgloss.Style
 	keyHint          lipgloss.Style
@@ -60,6 +61,8 @@ func newThemeByName(name string) theme {
 			lipgloss.Color("#b91c1c"),
 			lipgloss.Color("#b45309"),
 			lipgloss.Color("#ffffff"),
+			lipgloss.Color("#92400e"),
+			lipgloss.Color("#fef3c7"),
 		)
 	case "high-contrast":
 		return buildTheme(
@@ -74,6 +77,8 @@ func newThemeByName(name string) theme {
 			lipgloss.Color("#ff6b6b"),
 			lipgloss.Color("#fde047"),
 			lipgloss.Color("#000000"),
+			lipgloss.Color("#000000"),
+			lipgloss.Color("#fde047"),
 		)
 	default:
 		return buildTheme(
@@ -88,11 +93,13 @@ func newThemeByName(name string) theme {
 			lipgloss.AdaptiveColor{Light: "#b91c1c", Dark: "#f87171"},
 			lipgloss.AdaptiveColor{Light: "#b45309", Dark: "#fbbf24"},
 			lipgloss.AdaptiveColor{Light: "#ffffff", Dark: "#0f172a"},
+			lipgloss.AdaptiveColor{Light: "#92400e", Dark: "#fbbf24"},
+			lipgloss.AdaptiveColor{Light: "#fef3c7", Dark: "#3b2f13"},
 		)
 	}
 }
 
-func buildTheme(name string, accent, fg, dim, border, surface, selectedBg, green, red, amber, tabText lipgloss.TerminalColor) theme {
+func buildTheme(name string, accent, fg, dim, border, surface, selectedBg, green, red, amber, tabText, sentFg, sentBg lipgloss.TerminalColor) theme {
 	return theme{
 		name: name,
 		headerBar: lipgloss.NewStyle().
@@ -137,6 +144,9 @@ func buildTheme(name string, accent, fg, dim, border, surface, selectedBg, green
 			Foreground(amber).
 			Background(surface).
 			Padding(0, 1),
+		sentInline: lipgloss.NewStyle().
+			Foreground(sentFg).
+			Background(sentBg),
 		modalBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(accent).

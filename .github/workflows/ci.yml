@@ -44,7 +44,7 @@ jobs:
 
       - name: Check the Go test count did not drop
         env:
-          MINIMUM_GO_TESTS: "157"
+          MINIMUM_GO_TESTS: "159"
         run: |
           passed=$(grep -c '^--- PASS:' go-tests.txt || true)
           echo "Go tests passed: $passed (floor: $MINIMUM_GO_TESTS)"
