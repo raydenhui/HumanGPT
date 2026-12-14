@@ -63,6 +63,9 @@ make lint                   # ruff check .
 python -m pytest -q         # Python tests
 make test-ui                # UI unit tests (node --test), needs Node 20+
 make build-ui               # rebuild humangpt/web/static/dist from ui/
+make go-test                # go vet + race tests for the Go v2 core
+make go-build               # build static bin/humangpt (CGO_ENABLED=0)
+make test-compat            # run openai-python SDK compat tests against Go
 ```
 
 Do not run `make build` unless you mean to release. It uploads the package to PyPI with `twine`.
@@ -111,12 +114,14 @@ git log --oneline "$(git describe --tags --abbrev=0)..main"
 Run lint and the full suite before opening a pull request:
 
 ```sh
-make lint && python -m pytest -q && make test-ui
+make lint && python -m pytest -q && make test-ui && make go-test && make test-compat
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same checks on Python 3.11, 3.12, and 3.13, runs the UI
-unit tests, and builds the package. It also fails when fewer tests ran than a floor. When you add
-tests, raise `MINIMUM_PYTHON_TESTS` or `MINIMUM_UI_TESTS` in the workflow to the new count.
+CI (`.github/workflows/ci.yml`) runs the Python checks on Python 3.11, 3.12, and 3.13, runs the
+UI unit tests, builds the Python package, and runs the Go vet/race/build/SDK compat job. It
+fails when fewer tests ran than a floor. When you add tests, raise `MINIMUM_PYTHON_TESTS`,
+`MINIMUM_UI_TESTS`, `MINIMUM_GO_TESTS`, or `MINIMUM_COMPAT_TESTS` in the workflow to the new
+count.
 
 - **Unit tests** cover pure modules with no app: `core`, `tokens`, `sse`, `summary`, `models`,
   `respond`, `config`, `db`, `parking`. Name them `tests/test_units_<module>.py`.
@@ -152,6 +157,7 @@ Keep `README.md` short: what it is, install, quick start, and links. Details liv
 - [docs/api.md](docs/api.md) owns the `/v1` surface, envelopes, usage estimate, streaming, and
   errors.
 - [docs/operator-ui.md](docs/operator-ui.md) owns the UI pages and the claim and answer rules.
+- [docs/operator-api.md](docs/operator-api.md) owns the Go server's `/api/*` operator API.
 - [docs/architecture.md](docs/architecture.md) owns the layout, data model, restart behaviour,
   and the guide to adding an endpoint.
 - [docs/configuration.md](docs/configuration.md) owns env vars and the security note.

@@ -8,6 +8,8 @@ make lint                  # ruff check .
 python -m pytest -q        # all Python tests
 python -m pytest -q tests/test_streaming_errors.py   # one file
 make test-ui               # UI unit tests (node --test), Node 20+
+make go-test               # Go vet + race tests (Go 1.24+)
+make test-compat           # openai-python SDK tests against the Go binary
 ```
 
 `make test` runs the Python tests and then the UI tests.
@@ -21,6 +23,8 @@ make test-ui               # UI unit tests (node --test), Node 20+
 | Integration | `tests/test_chat_completions.py`, `tests/test_responses_api.py`, `tests/test_models_endpoint.py`, `tests/test_vision.py`, `tests/test_settings.py`, `tests/test_timeout.py`, `tests/test_web_ui.py`, `tests/test_web_routes.py`, `tests/test_api_key.py`, `tests/test_app_lifecycle.py` | The real app driven in-process: parking and answering, streaming, vision, settings, timeouts, operator API, SPA routes and `/events`, the API key guard, shutdown and the signal hook. |
 | Streaming edges | `tests/test_streaming_errors.py`, `tests/test_responses_tool_stream.py` | Streams that end without an answer, and tool-call answers on streams. |
 | SDK | `tests/test_sdk_integration.py` | The official `openai` client pointed at the app. Proves wire compatibility. |
+| Go unit & server | `cmd/humangpt/*_test.go`, `internal/*/*_test.go` | Go config, OpenAI wire formats, SQLite store, queue, HTTP server, and CLI. |
+| SDK compat (Go) | `compat/test_sdk_compat.py` | Runs the official `openai` Python SDK over real HTTP against `humangpt serve`. |
 | UI | `ui/src/*.test.js` | Word locking and request view shaping, with `node:test`. |
 
 ## Fixtures
@@ -72,7 +76,10 @@ For a test that needs to see the database after shutdown, build the app yourself
 - **ui:** `node --test` on the UI modules.
 - **package:** builds the sdist and wheel, runs `twine check`, installs the wheel in a clean
   environment, and fetches the UI shell and `/v1/models` from it.
+- **go:** checks `gofmt`, runs `go vet` and `go test -race`, builds a static `CGO_ENABLED=0`
+  binary, and runs `pytest compat` against it.
 
-The python and ui jobs fail when fewer tests ran than a floor (`MINIMUM_PYTHON_TESTS`,
-`MINIMUM_UI_TESTS`). A pull request that deletes or skips tests cannot pass on a smaller
-suite. Raise the floor in the same pull request when you add tests.
+All four test jobs fail when fewer tests ran than their floor (`MINIMUM_PYTHON_TESTS`,
+`MINIMUM_UI_TESTS`, `MINIMUM_GO_TESTS`, `MINIMUM_COMPAT_TESTS`). A pull request that deletes or
+skips tests cannot pass on a smaller suite. Raise the floor in the same pull request when you
+add tests.
