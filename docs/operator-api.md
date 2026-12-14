@@ -22,7 +22,7 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 |---|---|
 | `GET /healthz` | Returns `{"ok": true, "version": "..."}`. |
 | `GET /` | Returns service metadata and a hint pointing operators to `/api` and `humangpt attach`. |
-| `GET /api/meta` | Returns `version`, `api_base_url`, `pending` count, `models`, `settings`, `api_key_mode` (`any` or `fixed`), `request_timeout_s`, active `operators` count, and `auto_rules` count. |
+| `GET /api/meta` | Returns `version`, `api_base_url`, `pending` count, `models`, `settings`, `api_key_mode` (`any` or `fixed`), `request_timeout_s`, `operators` count, `auto_rules`, `rules_file`, and `rules_paused`. |
 | `GET /api/events` | SSE live-update stream for operator clients. |
 
 ### Requests
@@ -46,8 +46,9 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 | `GET /api/templates` | Lists saved templates sorted by name (`{"templates": [...]}`). |
 | `PUT /api/templates/{name}` | Creates or replaces a template with `{"body": "..."}`. |
 | `DELETE /api/templates/{name}` | Deletes a template by name. |
-| `GET /api/settings` | Returns `{"stream_mode": "...", "stream_chunk_delay_ms": N, "api_key": "..."}`. |
-| `PUT /api/settings` | Updates `stream_mode` (`word-chunk` or `once`), `stream_chunk_delay_ms` (`0` to `10000`), and `api_key` (persisted in SQLite and applied live to `/v1/*`). |
+| `GET /api/settings` | Returns `stream_mode`, `stream_chunk_delay_ms`, `api_key`, `request_timeout_s`, `theme`, `bell`, and `rules_paused`. |
+| `PUT /api/settings` | Updates `stream_mode` (`word-chunk`, `char-chunk`, or `once`), `stream_chunk_delay_ms` (`0`–`10000`), `api_key`, `request_timeout_s` (`0`–`86400`), `theme` (`dark`, `light`, `high-contrast`), `bell`, and `rules_paused`. |
+| `POST /api/rules/reload` | Reloads `RULES_FILE` from disk and returns updated `rules` and `auto_rules` counts. |
 | `GET /api/models` | Lists the merged model catalog (`{"models": [...]}`). |
 | `PUT /api/models/{id...}` | Creates or updates model metadata with `{"description": "...", "pricing": ...}`. |
 | `DELETE /api/models/{id...}` | Deletes a stored model entry. |

@@ -29,14 +29,19 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
   request back into the pending queue.
 - **3 Templates:** Create, edit, and delete reusable answers. Press `T` in the Queue tab (or
   `Ctrl+T` while typing) to insert one into a reply.
-- **4 Settings:** Toggle the default stream mode (`word-chunk` vs `once`), adjust the live
-  chunk delay (`+` / `-`), configure the live `/v1/*` API key (`a` / `v`), and manage model entries.
+- **4 Settings:** Cycle stream mode (`word-chunk`, `char-chunk`, `once`), adjust chunk delay
+  (`+` / `-` or `D` presets), edit live timeout (`t`), cycle theme (`p`), toggle bell (`b`),
+  configure `/v1/*` API key (`a` / `v` / `Y`), view quick snippets (`c`), pause or reload rules
+  (`u` / `R`), and manage model entries.
 
-## Live typing (`word-chunk` vs `once`)
+## Live typing (`word-chunk`, `char-chunk`, `once`)
 
 - **`word-chunk` (streaming requests):** As you type, each completed word (followed by a space
   or newline) locks in the "Sent" bar and streams immediately to the waiting client. Press
   `Ctrl+S` or `Alt+Enter` to send any remaining text and finish the stream.
+- **`char-chunk` (streaming requests with typo grace delay):** Characters wait in the reply box
+  for `stream_chunk_delay_ms` (for example `150` or `300` ms) before locking and streaming. You can
+  press Backspace to fix wrong characters before the delay expires.
 - **`once` (or non-streaming requests):** Type freely and press `Ctrl+S` or `Alt+Enter` to
   send the full reply at once.
 
@@ -70,8 +75,10 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Queue | `j` / `k`, `↑` / `↓` | Move between pending requests |
 | Queue | `Enter`, `i` | Claim and focus the reply box |
 | Queue | `t` | Open tool-call picker |
-| Queue | `e` | Open error and edge-case menu (`429`, `500`, `400`, `401`, `length`, `refusal`, slow stream, drop) |
+| Queue | `e` | Open error and edge-case menu (`1`-`8` presets, or `9` for custom HTTP status / stream delay) |
 | Queue | `a` | Accept the current rule suggestion into the reply box (or inject suggested error) |
+| Queue | `y` | Copy request detail or raw JSON to clipboard |
+| Queue | `o` | Open inline `data:` or HTTP image in external viewer |
 | Queue | `G` | Generate JSON skeleton for `response_format` |
 | Queue | `T` | Open template picker |
 | Queue | `r` | Toggle raw request JSON |
@@ -89,9 +96,16 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Tool form | `Tab`, `←` / `→` | Move field / cycle enum value |
 | Tool form | `Ctrl+G` / `Ctrl+J` / `Ctrl+E` | Auto-gen args / toggle raw JSON / open `$EDITOR` |
 | Tool form | `Ctrl+A` / `Ctrl+S` | Stage call and add another / stage and send |
+| History | `E` | Export answered request as YAML rule or replay fixture |
+| History | `f` | Resend request back into the live queue |
+| History | `y` / `o` | Copy detail or JSON to clipboard / open image in external viewer |
 | History | `R` | Return finished request to queue |
 | Templates | `n`, `e` / `Enter`, `d` | New, edit, or delete template |
-| Settings | `m` / `Space` / `Enter` | Toggle default stream mode |
-| Settings | `+` / `-` | Change chunk delay by 25 ms |
-| Settings | `a` / `v` | Edit or clear `/v1/*` API key / toggle show or hide |
+| Settings | `m` / `Space` / `Enter` | Cycle stream mode (`word-chunk` → `char-chunk` → `once`) |
+| Settings | `+` / `-`, `D` | Change chunk/grace delay by 25 ms, or cycle presets (`0`/`150`/`300`/`500`/`1000` ms) |
+| Settings | `t` | Edit default request timeout (seconds, `0` disables) |
+| Settings | `p` / `b` | Cycle theme (`dark` / `light` / `high-contrast`) / toggle terminal bell |
+| Settings | `a` / `v` / `Y` | Edit or clear `/v1/*` API key / show or hide / copy API key |
+| Settings | `c` | Open pre-filled Python SDK and `curl` snippets (`1`/`y` or `2` to copy) |
+| Settings | `u` / `R` | Pause or resume YAML rules / reload rules file from disk |
 | Settings | `n`, `e`, `d` | Add, edit, or delete model metadata |
