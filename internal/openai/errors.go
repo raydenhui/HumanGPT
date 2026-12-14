@@ -87,3 +87,40 @@ func Timeout(seconds int) *APIError {
 	return NewError(504, "server_error", "request_timeout",
 		"Request timed out after %ds waiting in the human queue", seconds)
 }
+
+// InjectError describes an operator- or rule-injected failure.
+type InjectError struct {
+	Status        int    `json:"status"`
+	Type          string `json:"type"`
+	Code          string `json:"code"`
+	Message       string `json:"message"`
+	RetryAfterS   int    `json:"retry_after_s,omitempty"`
+	DropMidStream bool   `json:"drop_mid_stream,omitempty"`
+}
+
+// ToAPIError converts InjectError to an OpenAI APIError, applying sensible
+// defaults for omitted fields.
+func (e *InjectError) ToAPIError() *APIError {
+	status := e.Status
+	if status <= 0 {
+		status = 500
+	}
+	typ := e.Type
+	if typ == "" {
+		switch {
+		case status == 401:
+			typ = "invalid_request_error"
+		case status == 400 || status == 404:
+			typ = "invalid_request_error"
+		case status == 429:
+			typ = "rate_limit_error"
+		default:
+			typ = "server_error"
+		}
+	}
+	msg := e.Message
+	if msg == "" {
+		msg = "Injected error"
+	}
+	return NewError(status, typ, e.Code, "%s", msg)
+}

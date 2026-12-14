@@ -25,6 +25,9 @@ type Config struct {
 	ChunkDelay     time.Duration
 	StreamMode     string
 	ModelsConfig   string
+	RulesFile      string
+	RecordDir      string
+	ReplayDir      string
 	CORSOrigins    []string
 	SSEKeepalive   time.Duration
 }
@@ -32,7 +35,8 @@ type Config struct {
 // Keys lists every environment variable Config reads.
 var Keys = []string{
 	"HOST", "PORT", "DB_PATH", "OPENAI_API_KEY", "OPERATOR_TOKEN", "MOCK_REQUEST_TIMEOUT_S",
-	"MOCK_STREAM_CHUNK_DELAY_MS", "MOCK_STREAM_MODE", "MODELS_CONFIG", "CORS_ORIGINS", "UI_SSE_KEEPALIVE_S",
+	"MOCK_STREAM_CHUNK_DELAY_MS", "MOCK_STREAM_MODE", "MODELS_CONFIG", "RULES_FILE",
+	"RECORD_DIR", "REPLAY_DIR", "CORS_ORIGINS", "UI_SSE_KEEPALIVE_S",
 }
 
 // DefaultDBPath is the database location when DB_PATH is not set: the user's
@@ -130,6 +134,9 @@ func Load(dotenvPath string, lookup func(string) (string, bool)) (*Config, error
 		OperatorToken: get("OPERATOR_TOKEN", ""),
 		StreamMode:    get("MOCK_STREAM_MODE", "word-chunk"),
 		ModelsConfig:  get("MODELS_CONFIG", ""),
+		RulesFile:     get("RULES_FILE", ""),
+		RecordDir:     get("RECORD_DIR", ""),
+		ReplayDir:     get("REPLAY_DIR", ""),
 	}
 	if c.Port, err = intVal("PORT", "8000"); err != nil {
 		return nil, err

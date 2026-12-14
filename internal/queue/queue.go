@@ -20,10 +20,12 @@ var ErrNotStreaming = errors.New("request is not streaming")
 
 // Outcome is how a parked request ended.
 type Outcome struct {
-	State    string        // a store.State* value
-	Answer   openai.Answer // set when answered
-	Envelope any           // *openai.ChatCompletion or *openai.Response, when answered
-	Body     []byte        // the envelope as stored
+	State        string              // a store.State* value
+	Answer       openai.Answer       // set when answered
+	Envelope     any                 // *openai.ChatCompletion, *openai.Response, or *openai.Completion
+	Body         []byte              // the envelope as stored
+	InjectErr    *openai.InjectError // set when failed via error injection
+	ChunkDelayMS int                 // optional per-answer word delay override
 }
 
 // Answered reports whether the outcome carries an answer.
@@ -33,6 +35,9 @@ func (o *Outcome) Answered() bool {
 
 // Err is the client-facing error for an outcome without an answer.
 func (o *Outcome) Err(timeout time.Duration) *openai.APIError {
+	if o.InjectErr != nil {
+		return o.InjectErr.ToAPIError()
+	}
 	switch o.State {
 	case store.StateDiscarded:
 		return openai.Discarded()
@@ -190,6 +195,11 @@ func (q *Queue) Emitted(id string) string {
 // Answer stores the answer and wakes the parked request. Only the first
 // answer wins; a later one gets store.ErrNotPending.
 func (q *Queue) Answer(id, operator string, stream bool, a openai.Answer, envelope any) error {
+	return q.AnswerWithDelay(id, operator, stream, a, envelope, 0)
+}
+
+// AnswerWithDelay stores the answer with a per-answer streaming delay override.
+func (q *Queue) AnswerWithDelay(id, operator string, stream bool, a openai.Answer, envelope any, chunkDelayMS int) error {
 	body, err := json.Marshal(envelope)
 	if err != nil {
 		return err
@@ -204,9 +214,21 @@ func (q *Queue) Answer(id, operator string, stream bool, a openai.Answer, envelo
 		return err
 	}
 	if w := q.forget(id); w != nil {
-		w.resolve(&Outcome{State: state, Answer: a, Envelope: envelope, Body: body})
+		w.resolve(&Outcome{State: state, Answer: a, Envelope: envelope, Body: body, ChunkDelayMS: chunkDelayMS})
 	}
 	q.hub.Publish(Event{Type: "request.updated", ID: id, State: state})
+	return nil
+}
+
+// Fail ends a pending request with an injected client error.
+func (q *Queue) Fail(id string, inj *openai.InjectError) error {
+	if err := q.store.Release(id, store.StateErrored); err != nil {
+		return err
+	}
+	if w := q.forget(id); w != nil {
+		w.resolve(&Outcome{State: store.StateErrored, InjectErr: inj})
+	}
+	q.hub.Publish(Event{Type: "request.updated", ID: id, State: store.StateErrored})
 	return nil
 }
 

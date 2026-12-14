@@ -89,6 +89,7 @@ type Model struct {
 	locked      map[string]string
 	stagedCalls map[string][]openai.ToolCall
 	toolModal   toolModal
+	errorModal  errorModal
 
 	deltaQueue    []deltaWork
 	deltaInFlight bool
@@ -618,6 +619,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.toolModal.open {
 		return m.handleToolModalKey(msg)
 	}
+	if m.errorModal.open {
+		return m.handleErrorModalKey(msg)
+	}
 	if m.tplPicking {
 		return m.handleTemplatePickerKey(msg)
 	}
@@ -721,6 +725,10 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.tplPickIdx = clampIdx(m.tplPickIdx, len(m.templates))
 	case "t":
 		return m, m.openToolModal()
+	case "e":
+		return m, m.openErrorModal()
+	case "a":
+		return m, m.acceptSuggestion()
 	case "G":
 		return m, m.generateResponseSkeleton()
 	case "r":
@@ -1283,7 +1291,6 @@ func (m *Model) submitComposer() tea.Cmd {
 }
 
 func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall) tea.Cmd {
-	c, base := m.client, m.ctx
 	inputs := make([]client.ToolCallInput, 0, len(calls))
 	for _, tc := range calls {
 		inputs = append(inputs, client.ToolCallInput{
@@ -1292,12 +1299,65 @@ func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall) tea.Cmd {
 			Arguments: json.RawMessage(tc.Arguments),
 		})
 	}
+	return m.sendAnswerInput(id, client.AnswerInput{Text: text, ToolCalls: inputs}, fmt.Sprintf("Answered %s", shortID(id)))
+}
+
+func (m *Model) sendAnswerInput(id string, in client.AnswerInput, toast string) tea.Cmd {
+	c, base := m.client, m.ctx
 	return func() tea.Msg {
 		ctx, cancel := opContext(base)
 		defer cancel()
-		err := c.Answer(ctx, id, client.AnswerInput{Text: text, ToolCalls: inputs})
-		return actionDoneMsg{toast: fmt.Sprintf("Answered %s", shortID(id)), err: err, refresh: true, clearID: id}
+		err := c.Answer(ctx, id, in)
+		return actionDoneMsg{toast: toast, err: err, refresh: true, clearID: id}
 	}
+}
+
+func (m *Model) injectErrorCmd(id string, in client.ErrorInput, toast string) tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		err := c.InjectError(ctx, id, in)
+		return actionDoneMsg{toast: toast, err: err, refresh: true, clearID: id}
+	}
+}
+
+func (m *Model) acceptSuggestion() tea.Cmd {
+	sel := m.selectedItem()
+	if sel == nil {
+		return nil
+	}
+	if m.detail == nil || m.detail.Request.ID != sel.ID {
+		return m.setToast("Loading request...", false)
+	}
+	sug := m.detail.Suggestion
+	if sug == nil {
+		return m.setToast("No rule suggestion for this request", true)
+	}
+	if sug.Error != nil {
+		m.dropQueuedFor(sel.ID)
+		return m.injectErrorCmd(sel.ID, *sug.Error, fmt.Sprintf("Injected %s", sug.RuleName))
+	}
+	if sug.Refusal != "" || sug.FinishReason == openai.FinishLength || sug.FinishReason == openai.FinishContentFilter {
+		m.dropQueuedFor(sel.ID)
+		return m.sendAnswerInput(sel.ID, client.AnswerInput{
+			Text:         sug.Text,
+			Refusal:      sug.Refusal,
+			FinishReason: sug.FinishReason,
+		}, fmt.Sprintf("Sent rule %s to %s", sug.RuleName, shortID(sel.ID)))
+	}
+	if len(sug.ToolCalls) > 0 {
+		m.stagedCalls[sel.ID] = append([]openai.ToolCall(nil), sug.ToolCalls...)
+	}
+	m.drafts[sel.ID] = sug.Text
+	m.syncComposerToSelected()
+	m.composing = true
+	m.composer.Focus()
+	return tea.Batch(
+		m.claimCmd(sel.ID),
+		textarea.Blink,
+		m.setToast(fmt.Sprintf("Loaded rule %q (Ctrl+S to send)", sug.RuleName), false),
+	)
 }
 
 func (m *Model) claimCmd(id string) tea.Cmd {

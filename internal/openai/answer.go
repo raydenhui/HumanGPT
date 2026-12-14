@@ -20,6 +20,7 @@ const (
 // Answer is what the operator sends back.
 type Answer struct {
 	Text         string     `json:"text"`
+	Refusal      string     `json:"refusal,omitempty"`
 	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
 	FinishReason string     `json:"finish_reason,omitempty"`
 }
@@ -167,7 +168,11 @@ func chatUsage(meta Meta, a Answer) ChatUsage {
 // BuildChat wraps a normalized answer in a chat completion envelope.
 func BuildChat(meta Meta, a Answer) *ChatCompletion {
 	msg := ChatMessage{Role: "assistant"}
-	if a.Text != "" || len(a.ToolCalls) == 0 {
+	if a.Refusal != "" {
+		ref := a.Refusal
+		msg.Refusal = &ref
+	}
+	if a.Text != "" || (len(a.ToolCalls) == 0 && a.Refusal == "") {
 		text := a.Text
 		msg.Content = &text
 	}
@@ -225,10 +230,11 @@ type MessageItem struct {
 	Content []OutputText `json:"content"`
 }
 
-// OutputText is the text content part of a message item.
+// OutputText is the text (or refusal) content part of a message item.
 type OutputText struct {
 	Type        string `json:"type"`
 	Text        string `json:"text"`
+	Refusal     string `json:"refusal,omitempty"`
 	Annotations []any  `json:"annotations"`
 }
 
@@ -253,7 +259,12 @@ func newMessageItem(id, text, status string) MessageItem {
 // part comes first as a message item, then one function_call item per call.
 func BuildResponse(meta Meta, a Answer) *Response {
 	var output []any
-	if a.Text != "" || len(a.ToolCalls) == 0 {
+	if a.Refusal != "" {
+		output = append(output, MessageItem{
+			Type: "message", ID: MessageItemID(meta.RequestID), Status: "completed", Role: "assistant",
+			Content: []OutputText{{Type: "refusal", Refusal: a.Refusal}},
+		})
+	} else if a.Text != "" || len(a.ToolCalls) == 0 {
 		output = append(output, newMessageItem(MessageItemID(meta.RequestID), a.Text, "completed"))
 	}
 	for i, c := range a.ToolCalls {

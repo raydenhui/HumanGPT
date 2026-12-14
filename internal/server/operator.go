@@ -12,6 +12,7 @@ import (
 
 	"github.com/raydenhui/HumanGPT/internal/openai"
 	"github.com/raydenhui/HumanGPT/internal/queue"
+	"github.com/raydenhui/HumanGPT/internal/rules"
 	"github.com/raydenhui/HumanGPT/internal/store"
 )
 
@@ -23,6 +24,7 @@ func (s *Server) operatorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/requests/{id}/claim", s.apiClaim)
 	mux.HandleFunc("POST /api/requests/{id}/delta", s.apiDelta)
 	mux.HandleFunc("POST /api/requests/{id}/answer", s.apiAnswer)
+	mux.HandleFunc("POST /api/requests/{id}/error", s.apiError)
 	mux.HandleFunc("POST /api/requests/{id}/discard", s.apiRelease(store.StateDiscarded))
 	mux.HandleFunc("POST /api/requests/{id}/timeout", s.apiRelease(store.StateTimedOut))
 	mux.HandleFunc("POST /api/requests/{id}/requeue", s.apiRequeue)
@@ -71,6 +73,7 @@ type Meta struct {
 	APIKeyMode    string       `json:"api_key_mode"`
 	TimeoutS      int          `json:"request_timeout_s"`
 	OperatorCount int          `json:"operators"`
+	AutoRules     int          `json:"auto_rules"`
 }
 
 func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +90,7 @@ func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
 		Version: s.version, APIBaseURL: fmt.Sprintf("%s://%s/v1", scheme, r.Host), Pending: pending,
 		Models: s.Catalog(), Settings: s.settings(), APIKeyMode: mode,
 		TimeoutS: int(s.queue.Timeout().Seconds()), OperatorCount: s.hub.Subscribers(),
+		AutoRules: s.rules.AutoCount(),
 	})
 }
 
@@ -129,12 +133,13 @@ func (s *Server) apiListRequests(w http.ResponseWriter, r *http.Request) {
 
 // RequestDetail is everything the operator needs to answer one request.
 type RequestDetail struct {
-	Request  RequestItem     `json:"request"`
-	Summary  openai.Summary  `json:"summary"`
-	Body     json.RawMessage `json:"body"`
-	Response json.RawMessage `json:"response"`
-	Answer   json.RawMessage `json:"answer"`
-	Emitted  string          `json:"emitted"`
+	Request    RequestItem       `json:"request"`
+	Summary    openai.Summary    `json:"summary"`
+	Body       json.RawMessage   `json:"body"`
+	Response   json.RawMessage   `json:"response"`
+	Answer     json.RawMessage   `json:"answer"`
+	Emitted    string            `json:"emitted"`
+	Suggestion *rules.Suggestion `json:"suggestion,omitempty"`
 }
 
 func (s *Server) apiGetRequest(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +155,12 @@ func (s *Server) apiGetRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if row.State == store.StatePending {
 		d.Emitted = s.queue.Emitted(row.ID)
+		if s.rules != nil {
+			probe := &openai.Request{Endpoint: row.Endpoint, Model: row.Model, Summary: d.Summary}
+			if res := s.rules.Match(probe); res != nil && res.Mode == rules.ModeSuggest {
+				d.Suggestion = res.Suggestion
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, d)
 }
@@ -195,8 +206,10 @@ func (s *Server) apiDelta(w http.ResponseWriter, r *http.Request) {
 type AnswerInput struct {
 	Operator     string          `json:"operator"`
 	Text         string          `json:"text"`
+	Refusal      string          `json:"refusal"`
 	ToolCalls    []ToolCallInput `json:"tool_calls"`
 	FinishReason string          `json:"finish_reason"`
+	ChunkDelayMS int             `json:"chunk_delay_ms"`
 }
 
 // ToolCallInput is one tool call. Arguments may be a JSON string or a JSON
@@ -208,7 +221,7 @@ type ToolCallInput struct {
 }
 
 func (in AnswerInput) toAnswer() (openai.Answer, error) {
-	a := openai.Answer{Text: in.Text, FinishReason: in.FinishReason}
+	a := openai.Answer{Text: in.Text, Refusal: in.Refusal, FinishReason: in.FinishReason}
 	for i, c := range in.ToolCalls {
 		args := strings.TrimSpace(string(c.Arguments))
 		if strings.HasPrefix(args, `"`) {
@@ -257,25 +270,40 @@ func (s *Server) apiAnswer(w http.ResponseWriter, r *http.Request) {
 		RequestID: row.ID, Model: row.Model, PromptTokens: sum.PromptTokens,
 		Created: int64(row.CreatedAt), ToolChoice: sum.ToolChoice,
 	}
-	var envelope any
-	if row.Endpoint == openai.EndpointResponses {
-		envelope = openai.BuildResponse(meta, answer)
-	} else {
-		envelope = openai.BuildChat(meta, answer)
-	}
+	envelope := s.buildEnvelope(row.Endpoint, meta, answer)
 	operator := strings.TrimSpace(in.Operator)
 	if operator == "" {
 		operator = "anonymous"
 	}
-	if err := s.queue.Answer(row.ID, operator, row.Stream, answer, envelope); err != nil {
+	if err := s.queue.AnswerWithDelay(row.ID, operator, row.Stream, answer, envelope, in.ChunkDelayMS); err != nil {
 		storeError(w, err)
 		return
+	}
+	if s.recorder != nil {
+		_ = s.recorder.Record(row.ID, row.Endpoint, row.Model, sum, answer)
 	}
 	state := store.StateAnswered
 	if row.Stream {
 		state = store.StateStreamed
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request_id": row.ID, "state": state, "response": envelope})
+}
+
+func (s *Server) apiError(w http.ResponseWriter, r *http.Request) {
+	var in openai.InjectError
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	if in.Status != 0 && (in.Status < 400 || in.Status > 599) {
+		badRequest(w, "status must be between 400 and 599")
+		return
+	}
+	if err := s.queue.Fail(r.PathValue("id"), &in); err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": store.StateErrored})
 }
 
 func (s *Server) apiRelease(state string) http.HandlerFunc {

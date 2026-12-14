@@ -3,6 +3,7 @@
 //	humangpt                    run the API server and TUI together
 //	humangpt serve              run the API server (headless)
 //	humangpt attach <url>       attach the TUI to a running server
+//	humangpt rules check <file> validate a YAML rules file
 //	humangpt version            print the version
 package main
 
@@ -22,6 +23,7 @@ import (
 
 	"github.com/raydenhui/HumanGPT/internal/client"
 	"github.com/raydenhui/HumanGPT/internal/config"
+	"github.com/raydenhui/HumanGPT/internal/rules"
 	"github.com/raydenhui/HumanGPT/internal/server"
 	"github.com/raydenhui/HumanGPT/internal/store"
 	"github.com/raydenhui/HumanGPT/internal/tui"
@@ -60,6 +62,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return serve(args, stdout, stderr)
 	case "attach":
 		return attach(args, stderr)
+	case "rules":
+		return runRules(args, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "humangpt: unknown command %q\n\n", cmd)
 		usage(stderr)
@@ -74,6 +78,7 @@ Usage:
   humangpt [flags]                  run the API server and TUI together
   humangpt serve [flags]            run the headless API server (for Docker or CI)
   humangpt attach [url] [flags]     attach the TUI to a running server
+  humangpt rules check <file>       validate a YAML rules file
   humangpt version                  print the version
 
 Run "humangpt serve -h" or "humangpt attach -h" for command flags.
@@ -82,8 +87,9 @@ Run "humangpt serve -h" or "humangpt attach -h" for command flags.
 
 // serverFlags binds the flags shared by every command that runs a server.
 type serverFlags struct {
-	envFile, host, db, models string
-	port                      int
+	envFile, host, db, models       string
+	rulesFile, recordDir, replayDir string
+	port                            int
 }
 
 func (f *serverFlags) bind(fs *flag.FlagSet) {
@@ -92,6 +98,9 @@ func (f *serverFlags) bind(fs *flag.FlagSet) {
 	fs.IntVar(&f.port, "port", -1, "listen port (default PORT or 8000)")
 	fs.StringVar(&f.db, "db", "", "SQLite file (default DB_PATH or the user data folder)")
 	fs.StringVar(&f.models, "models", "", "models JSON file (default MODELS_CONFIG or one model, human-gpt)")
+	fs.StringVar(&f.rulesFile, "rules", "", "YAML rules file (default RULES_FILE)")
+	fs.StringVar(&f.recordDir, "record", "", "directory to record operator answers as JSON fixtures")
+	fs.StringVar(&f.replayDir, "replay", "", "directory of recorded JSON fixtures to replay automatically")
 }
 
 func (f *serverFlags) load() (*config.Config, error) {
@@ -111,7 +120,31 @@ func (f *serverFlags) load() (*config.Config, error) {
 	if f.models != "" {
 		cfg.ModelsConfig = f.models
 	}
+	if f.rulesFile != "" {
+		cfg.RulesFile = f.rulesFile
+	}
+	if f.recordDir != "" {
+		cfg.RecordDir = f.recordDir
+	}
+	if f.replayDir != "" {
+		cfg.ReplayDir = f.replayDir
+	}
 	return cfg, cfg.Validate()
+}
+
+func runRules(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 2 || args[0] != "check" || strings.TrimSpace(args[1]) == "" {
+		fmt.Fprintln(stderr, "Usage: humangpt rules check <file>")
+		return 2
+	}
+	path := args[1]
+	eng, err := rules.Load(path)
+	if err != nil {
+		fmt.Fprintln(stderr, "humangpt rules check:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "%s: ok (%d rules, %d auto)\n", path, eng.RuleCount(), eng.AutoCount())
+	return 0
 }
 
 func runTUI(args []string, stderr io.Writer) int {

@@ -264,3 +264,38 @@ func TestSubscribeEvents(t *testing.T) {
 		t.Fatalf("unexpected stream error on cancel: %v", err)
 	}
 }
+
+func TestInjectError(t *testing.T) {
+	e := newTestEnv(t, "")
+	ctx := context.Background()
+
+	ch := e.park(t, "/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"err"}]}`)
+	item := e.waitPending(t)
+
+	if err := e.c.InjectError(ctx, item.ID, ErrorInput{
+		Status:      429,
+		Code:        "rate_limit_exceeded",
+		Message:     "limit hit",
+		RetryAfterS: 9,
+	}); err != nil {
+		t.Fatalf("InjectError failed: %v", err)
+	}
+
+	resp := <-ch
+	if resp == nil {
+		t.Fatal("nil http response")
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "9" {
+		t.Fatalf("status=%d retry=%q body=%s", resp.StatusCode, resp.Header.Get("Retry-After"), string(body))
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	errObj := decoded["error"].(map[string]any)
+	if errObj["code"] != "rate_limit_exceeded" || errObj["message"] != "limit hit" {
+		t.Fatalf("error body=%+v", decoded)
+	}
+}

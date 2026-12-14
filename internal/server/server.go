@@ -14,16 +14,21 @@ import (
 	"github.com/raydenhui/HumanGPT/internal/config"
 	"github.com/raydenhui/HumanGPT/internal/openai"
 	"github.com/raydenhui/HumanGPT/internal/queue"
+	"github.com/raydenhui/HumanGPT/internal/replay"
+	"github.com/raydenhui/HumanGPT/internal/rules"
 	"github.com/raydenhui/HumanGPT/internal/store"
 )
 
 // Server holds the app state and serves both APIs.
 type Server struct {
-	cfg     *config.Config
-	store   *store.Store
-	queue   *queue.Queue
-	hub     *queue.Hub
-	version string
+	cfg      *config.Config
+	store    *store.Store
+	queue    *queue.Queue
+	hub      *queue.Hub
+	rules    *rules.Engine
+	player   *replay.Player
+	recorder *replay.Recorder
+	version  string
 
 	mu     sync.RWMutex
 	models []config.Model
@@ -36,13 +41,34 @@ func New(cfg *config.Config, st *store.Store, version string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	var eng *rules.Engine
+	if cfg.RulesFile != "" {
+		eng, err = rules.Load(cfg.RulesFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var player *replay.Player
+	if cfg.ReplayDir != "" {
+		player, err = replay.Load(cfg.ReplayDir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var recorder *replay.Recorder
+	if cfg.RecordDir != "" {
+		recorder, err = replay.NewRecorder(cfg.RecordDir)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if _, err := st.InterruptPending(); err != nil {
 		return nil, err
 	}
 	hub := queue.NewHub()
 	return &Server{
-		cfg: cfg, store: st, hub: hub, version: version, models: models,
-		queue: queue.New(st, hub, cfg.RequestTimeout),
+		cfg: cfg, store: st, hub: hub, rules: eng, player: player, recorder: recorder,
+		version: version, models: models, queue: queue.New(st, hub, cfg.RequestTimeout),
 	}, nil
 }
 
@@ -69,6 +95,8 @@ func (s *Server) Handler() http.Handler {
 	v1.HandleFunc("GET /v1/models/{id...}", s.getModel)
 	v1.HandleFunc("POST /v1/chat/completions", s.handleV1(openai.ParseChat))
 	v1.HandleFunc("POST /v1/responses", s.handleV1(openai.ParseResponses))
+	v1.HandleFunc("POST /v1/completions", s.handleV1(openai.ParseCompletions))
+	v1.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 	v1.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, openai.NewError(http.StatusNotFound, "invalid_request_error", "unknown_url",
 			"Unknown request URL: %s %s", r.Method, r.URL.Path))
@@ -180,6 +208,17 @@ func writeRawJSON(w http.ResponseWriter, status int, body []byte) {
 
 func writeError(w http.ResponseWriter, e *openai.APIError) {
 	writeRawJSON(w, e.Status, e.JSON())
+}
+
+func (s *Server) buildEnvelope(endpoint string, meta openai.Meta, a openai.Answer) any {
+	switch endpoint {
+	case openai.EndpointResponses:
+		return openai.BuildResponse(meta, a)
+	case openai.EndpointCompletions:
+		return openai.BuildCompletion(meta, a)
+	default:
+		return openai.BuildChat(meta, a)
+	}
 }
 
 // storeError maps store and queue errors to operator API errors.

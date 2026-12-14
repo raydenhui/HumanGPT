@@ -25,6 +25,7 @@ const (
 	StateDiscarded   = "discarded"
 	StateInterrupted = "interrupted"
 	StateCancelled   = "cancelled"
+	StateErrored     = "errored"
 )
 
 // ErrNotFound is returned for an unknown id.
