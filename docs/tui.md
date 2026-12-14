@@ -61,9 +61,12 @@ and future requests:
 - **Schema form (`Enter` on a tool):** Shows one field per property from the tool's JSON Schema on
   the left (required fields marked `*`), and the focused field's description plus the full tool
   tutorial in the scrollable right-hand pane (`PgUp` / `PgDn` / `Ctrl+U` / `Ctrl+D` / mouse wheel).
-  Press `←` / `→` (or `Ctrl+N`) to cycle enum values,
-  `Ctrl+G` to generate valid example values, `Ctrl+J` to switch between the form and raw JSON,
-  or `Ctrl+E` to edit the JSON in `$EDITOR` (or `$VISUAL`).
+  The focused field expands into a wrapped multiline editor. Press `Tab` / `Shift+Tab` (or
+  `↑` / `↓` at field edges) to move between fields, `←` / `→` (or `Ctrl+N`) to cycle enum values,
+  `Ctrl+G` to fill dynamic examples based on field names and schema types, `Ctrl+J` to switch
+  between the form and raw JSON (with all attributes included), or `Ctrl+E` to edit all attributes
+  in an external editor (`$VISUAL`, `$EDITOR`, or an OS default such as `nvim`, `code --wait`, or
+  `notepad` on Windows).
 - **Validation and parallel calls:** Arguments are checked against the tool's JSON Schema before
   staging or sending. Press `g` in the picker for a quick generated call, `Ctrl+A` in the form
   to stage one call and add another, `x` in the picker to undo the last staged call, and
@@ -71,6 +74,16 @@ and future requests:
 - **Structured output (`G` or `Ctrl+G`):** When a request asks for `response_format`
   (`json_object` or `json_schema`), press `G` (or `Ctrl+G` while typing) to fill a matching
   JSON skeleton. Sending checks the reply against the schema.
+
+## Mouse controls and text selection
+
+- **Click navigation:** Click tabs in the header, rows in Queue / History / Templates / Settings,
+  reply boxes, tool picker items (double-click to open the form), tool form fields, modal
+  options, and footer shortcut buttons. Click outside an open modal to close or go back.
+- **Scroll:** Use the mouse wheel over lists or prompt / tool description panes.
+- **Highlight and copy:** Click and drag inside the prompt detail pane or the tool description
+  pane to highlight text within that pane. Press `y`, right-click, or click `copy selection` in
+  the footer to copy the highlighted text. Press `Esc` to clear the highlight.
 
 ## Keybindings
 
@@ -105,7 +118,7 @@ and future requests:
 | Tool picker | `Tab` / `l` / `J` / `K` / `PgUp` / `PgDn` / mouse wheel | Focus or scroll tool tutorial pane |
 | Tool form | `Tab`, `←` / `→` | Move field / cycle enum value |
 | Tool form | `PgUp` / `PgDn` / `Ctrl+U` / `Ctrl+D` / mouse wheel | Scroll field and tool tutorial pane |
-| Tool form | `Ctrl+G` / `Ctrl+J` / `Ctrl+E` | Auto-gen args / toggle raw JSON / open `$EDITOR` |
+| Tool form | `Ctrl+G` / `Ctrl+J` / `Ctrl+E` | Auto-gen examples / toggle raw JSON / open external editor |
 | Tool form | `Ctrl+A` / `Ctrl+S` | Stage call and add another / stage and send |
 | History | `E` | Export answered request as YAML rule or replay fixture |
 | History | `f` | Resend request back into the live queue |
