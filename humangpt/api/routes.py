@@ -202,8 +202,8 @@ async def answer(request_id: str, request: Request, state: AppState = Depends(ge
     state.db.create_response(response_row)
 
     # once-mode: push the full answer as a delta so the parked live stream's
-    # accumulated text matches the envelope.
-    if row.body_json.get("stream") and stream_mode == "once":
+    # accumulated text matches the envelope. A tool call has no text to push.
+    if row.body_json.get("stream") and stream_mode == "once" and not is_tool:
         state.queue.emit(request_id, {"type": "delta", "delta": text})
 
     state.queue.resolve(row.id, answer={"response_id": response_row.id}, reason="answered")

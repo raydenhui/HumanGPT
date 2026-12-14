@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import ValidationError
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from ..container import AppState
 from ..deps import get_state
@@ -22,6 +22,7 @@ from ..endpoint_utils import (
     openai_error_response,
     park_and_wait,
     parsed_body_or_error,
+    sse_or_error,
 )
 from ..errors import OpenAIErrorHeld
 from ..models import ChatCompletionsRequest, validation_error_payload
@@ -34,7 +35,7 @@ router = APIRouter(tags=["chat"])
 async def chat_completions(
     request: Request,
     state: AppState = Depends(get_state),
-) -> JSONResponse:
+) -> Response:
     raw = await parsed_body_or_error(request)
     parsed, parse_error = _parse_chat(raw)
     if parse_error is not None:
@@ -65,23 +66,17 @@ async def chat_completions(
 
     # Streaming (live word-chunk or submit-then-delta for "once"):
     # stream_chat_live drains interim deltas and finishes with terminal frames.
-    from fastapi.responses import StreamingResponse
-
     from ..live_stream import stream_chat_live
+    from ..sse import chat_error_frame
 
-    delay_s = settings.stream_chunk_delay_ms / 1000.0
-
-    async def live_gen():
-        async for frame in stream_chat_live(
-            state.queue,
-            row,
-            timeout_s=settings.request_timeout_s or None,
-            include_usage=parsed.include_usage,
-            delay_s=delay_s,
-        ):
-            yield frame
-
-    return StreamingResponse(live_gen(), media_type="text/event-stream")
+    frames = stream_chat_live(
+        state.queue,
+        row,
+        timeout_s=settings.request_timeout_s or None,
+        include_usage=parsed.include_usage,
+        delay_s=settings.stream_chunk_delay_ms / 1000.0,
+    )
+    return await sse_or_error(frames, chat_error_frame)
 
 
 def _effective_stream_mode(state: AppState, raw: dict[str, Any]) -> str:

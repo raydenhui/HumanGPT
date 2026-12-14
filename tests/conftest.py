@@ -119,3 +119,23 @@ async def find_pending_row(state, *, endpoint: str = "/v1/chat/completions"):
             raise AssertionError(f"expected exactly one pending {endpoint} row, got {len(matches)}")
         await asyncio.sleep(0.01)
     raise AssertionError(f"no pending {endpoint} row appeared in time")
+
+
+def chat_frames(text: str) -> list[str]:
+    """The payloads of every `data:` frame in a chat-completions SSE body."""
+    return [f[len("data: "):] for f in text.strip().split("\n\n") if f.startswith("data: ")]
+
+
+def responses_events(text: str) -> list[tuple[str, dict]]:
+    """Parse a Responses SSE body into (event name, payload) pairs."""
+    events = []
+    for frame in text.strip().split("\n\n"):
+        name, data = frame.split("\n", 1)
+        events.append((name[len("event: "):], json.loads(data[len("data: "):])))
+    return events
+
+
+async def push_word(client, request_id: str, word: str) -> None:
+    """Push one live word-chunk delta, as the UI does while the operator types."""
+    resp = await client.post(f"/api/requests/{request_id}/stream-word", json={"delta": word})
+    assert resp.status_code == 200

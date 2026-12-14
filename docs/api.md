@@ -1,0 +1,126 @@
+# API reference
+
+HumanGPT serves an OpenAI-compatible API under `/v1`. Every call is parked until a human
+answers it in the operator UI, then returned in the OpenAI shape.
+
+## Routes
+
+| Route | Fields read |
+|---|---|
+| `GET /v1/models` | Model list from `MODELS_CONFIG`, merged with models added in Settings. OpenAI `list` envelope. |
+| `POST /v1/chat/completions` | `model`, `messages` (system, user, assistant, tool, developer), `max_tokens`, `temperature`, `top_p`, `seed`, `stop`, `presence_penalty`, `frequency_penalty`, `logprobs` / `top_logprobs` (echoed, not computed), `response_format`, `metadata`, `user`, `tools`, `tool_choice`, `stream`, `stream_options.include_usage`, `n`. Vision `content` parts (`text` / `image_url`), both http(s) and `data:` URIs. |
+| `POST /v1/responses` | `model`, `input` (a string, or an item array with `message` and `input_image` items), `instructions`, `tools` (flat or nested function tools), `tool_choice`, `max_output_tokens`, `temperature`, `top_p`, `seed`, `stream`, `metadata`, `store`, `previous_response_id`, `include`. |
+
+Both POST routes also accept a non-OpenAI `stream_mode` field (`word-chunk` or `once`) that
+overrides the Settings default for that one request. Send it from the SDK with
+`extra_body={"stream_mode": "once"}`.
+
+Unknown JSON fields are accepted, like the real API. Bodies that are not valid get an
+OpenAI-style error.
+
+## Errors
+
+```json
+{"error": {"message": "…", "type": "invalid_request_error", "param": null, "code": "invalid_request"}}
+```
+
+| Status | When | `code` |
+|---|---|---|
+| `400` | Body is not JSON, or a required field is missing or wrong | `invalid_request` or `null` |
+| `401` | `OPENAI_API_KEY` is set and the request sent a different key | `invalid_api_key` |
+| `409` | The operator answered a request that is no longer pending (operator API) | `request_not_pending` |
+| `503` | The operator discarded the request | `request_discarded` |
+| `503` | The server shut down before anyone answered | `server_interrupted` |
+| `504` | The request waited longer than `MOCK_REQUEST_TIMEOUT_S` | `request_timeout` |
+
+The operator API under `/api` is for the UI, not for SDK clients. It returns `404` with
+`{"error": "no such request"}` for an unknown request id.
+
+The openai SDK retries `5xx` responses by default (`max_retries=2`). A retried call shows up as
+a new request in the queue. Set `max_retries=0` on the client when that gets in the way.
+
+## Non-streaming responses
+
+Chat completions return `id`, `object="chat.completion"`, `created`, `model`,
+`system_fingerprint`, `usage`, and `choices[0]`. The choice has `message.role="assistant"` and a
+`finish_reason` of `stop`, or `tool_calls` when the operator answered with a tool call.
+
+The Responses API returns a `response` object. Its `output` holds a `message` item with
+`output_text` content, or a `function_call` item.
+
+## Usage numbers
+
+OpenAI's tokenizer is not public, so `usage` is an estimate:
+
+- **Prompt tokens:** UTF-8 bytes of each message divided by 4 (at least 1). Tool definitions
+  count by their compact JSON. A base64 `data:` image counts as 765 tokens and an http(s) image
+  URL as 85.
+- **Completion tokens:** the same bytes / 4 rule on the human's answer.
+- **Total:** prompt + completion.
+
+The same request and answer always give the same numbers, so tests can assert on them.
+
+## Streaming
+
+`stream: true` requests are still parked and answered by a human. The response headers are sent
+when the first frame is ready, not when the request arrives.
+
+There are two delivery modes. The default is set on the **Settings** page, and a request can
+override it with `stream_mode`.
+
+- **`word-chunk`** (default): each word the operator finishes (a word followed by a space or a
+  newline) is sent to the client at once and then locked in the answer box. `Shift+Enter` or
+  **Finish response** sends the end of the stream. `MOCK_STREAM_CHUNK_DELAY_MS` slows the pace.
+  - Each separator is sent once. Typing `1 2 3 4 5` streams the deltas
+    `["1", " 2", " 3", " 4", " 5"]`. A trailing separator is trimmed when the operator finishes.
+    The lock logic lives in `ui/src/wordlock.js`.
+  - If the client got only part of the answer as live deltas, the rest is sent before the final
+    frames. The text the client builds up always equals the final answer.
+- **`once`**: the operator types freely and clicks **Submit**. The whole answer goes out as one
+  delta.
+
+### Chat completions frames
+
+`data: {json}\n\n` framing. Text answers send `delta.content` chunks, then:
+
+1. a chunk with `finish_reason`
+2. a usage chunk, when `stream_options.include_usage` is set
+3. `data: [DONE]`
+
+A tool-call answer sends the `delta.tool_calls` sequence (id and name first, then argument
+pieces), then `finish_reason="tool_calls"` and `[DONE]`.
+
+### Responses API events
+
+`event: <type>\ndata: {json}\n\n` framing. A text answer sends:
+
+```
+response.created → response.in_progress → response.output_item.added →
+response.content_part.added → response.output_text.delta (per word) →
+response.output_text.done → response.content_part.done →
+response.output_item.done → response.completed
+```
+
+A tool-call answer sends:
+
+```
+response.created → response.in_progress → response.output_item.added (function_call) →
+response.function_call_arguments.delta → response.function_call_arguments.done →
+response.output_item.done → response.completed
+```
+
+If the operator streamed words before marking the answer as a tool call, those words are closed
+out as a message item at `output_index` 0 and the function call follows at `output_index` 1.
+
+### When a stream ends without an answer
+
+- **Before any frame was sent** (the operator discarded it, it timed out, or the server shut
+  down): the client gets the same `503` / `504` JSON error as a non-streaming call.
+- **After frames were sent:** the status is already `200`, so the error is the last frame.
+  Chat sends `data: {"error": {...}}` with no `[DONE]`; the openai SDK raises `APIError`.
+  The Responses API sends `event: error` with `{"type": "error", "code", "message", "param"}`
+  and no `response.completed`.
+
+The official `openai` Python SDK reads all of these without errors. See
+`tests/test_sdk_integration.py`, `tests/test_streaming_errors.py`, and
+`tests/test_responses_tool_stream.py`.

@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import json
 
+from humangpt.errors import DiscardedError, RequestTimeoutError
 from humangpt.models import new_chat_completion, new_responses_envelope
 from humangpt.sse import (
     DONE,
     chat_chunks,
+    chat_error_frame,
     chat_tool_call_chunks,
     format_sse,
     format_sse_event,
     responses_chunks,
+    responses_error_frame,
     responses_events,
+    responses_function_call_events,
     split_text_into_chunks,
 )
 
@@ -170,3 +174,61 @@ class TestResponsesEvents:
         # done event carries the full text
         done = [json.loads(d) for n, d in parsed if n == "response.output_text.done"][0]
         assert done["text"] == "hello world"
+
+    def test_item_id_can_be_pinned(self):
+        events, item_id, _ = responses_events(responses_envelope(), item_id="msg_fixed")
+        assert item_id == "msg_fixed"
+        ids = [p.get("item_id") or p.get("item", {}).get("id") for _, p in events[2:]]
+        assert ids == ["msg_fixed"] * len(ids)
+
+
+class TestResponsesFunctionCallEvents:
+    ITEM = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "get_weather",
+        "arguments": '{"city":"Paris"}',
+        "status": "completed",
+    }
+
+    def test_sequence_and_payloads(self):
+        events = responses_function_call_events(self.ITEM, output_index=2)
+        assert [n for n, _ in events] == [
+            "response.output_item.added",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.done",
+            "response.output_item.done",
+        ]
+        assert all(p["output_index"] == 2 for _, p in events)
+        added, delta, done, item_done = (p for _, p in events)
+        assert added["item"]["arguments"] == ""
+        assert added["item"]["status"] == "in_progress"
+        assert delta["delta"] == self.ITEM["arguments"]
+        assert done["arguments"] == self.ITEM["arguments"]
+        assert done["name"] == "get_weather"
+        assert item_done["item"] == self.ITEM
+
+    def test_empty_arguments_skip_the_delta(self):
+        events = responses_function_call_events({**self.ITEM, "arguments": ""})
+        names = [n for n, _ in events]
+        assert "response.function_call_arguments.delta" not in names
+        assert events[-2][1]["arguments"] == ""
+
+
+class TestErrorFrames:
+    def test_chat_error_frame_is_openai_error_payload(self):
+        frame = chat_error_frame(DiscardedError())
+        assert frame.startswith("data: ") and frame.endswith("\n\n")
+        payload = json.loads(frame[len("data: "):])
+        assert payload == DiscardedError().to_payload()
+
+    def test_responses_error_frame_is_error_event(self):
+        frame = responses_error_frame(RequestTimeoutError(30))
+        name, data = frame.strip().split("\n", 1)
+        assert name == "event: error"
+        payload = json.loads(data[len("data: "):])
+        assert payload["type"] == "error"
+        assert payload["code"] == "request_timeout"
+        assert "30s" in payload["message"]
+        assert payload["param"] is None
