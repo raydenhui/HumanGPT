@@ -83,7 +83,7 @@ func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 	}
 	mode := "any"
-	if s.cfg.APIKey != "" {
+	if s.effectiveAPIKey() != "" {
 		mode = "fixed"
 	}
 	writeJSON(w, http.StatusOK, Meta{
@@ -371,7 +371,8 @@ func (s *Server) apiGetSettings(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
-	in := s.settings()
+	cur := s.settings()
+	in := cur
 	if e := decode(r, &in); e != nil {
 		writeError(w, e)
 		return
@@ -384,8 +385,12 @@ func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "stream_chunk_delay_ms must be between 0 and 10000")
 		return
 	}
+	in.APIKey = strings.TrimSpace(in.APIKey)
 	_ = s.store.SetSetting(settingStreamMode, in.StreamMode)
 	_ = s.store.SetSetting(settingChunkDelay, strconv.Itoa(in.ChunkDelayMS))
+	if in.APIKey != cur.APIKey {
+		_ = s.store.SetSetting(settingAPIKey, in.APIKey)
+	}
 	s.hub.Publish(queue.Event{Type: "settings.updated"})
 	writeJSON(w, http.StatusOK, s.settings())
 }

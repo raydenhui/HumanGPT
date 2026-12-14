@@ -53,6 +53,7 @@ type Meta struct {
 type Settings struct {
 	StreamMode   string `json:"stream_mode"`
 	ChunkDelayMS int    `json:"stream_chunk_delay_ms"`
+	APIKey       string `json:"api_key"`
 }
 
 // ModelEntry is one entry from the model catalog.

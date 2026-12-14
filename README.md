@@ -9,11 +9,7 @@ No model writes the answers. Every request to `/v1` is saved and parked in a que
 from a keyboard-driven terminal UI (or automate repeat cases with YAML rules and recorded
 fixtures), and the caller gets the exact OpenAI wire format back.
 
-> [!WARNING]
-> **AI-generated project.** Most of this code was written by an AI coding assistant. Read and check
-> it before relying on it in sensitive environments. Please
-> [open an issue](https://github.com/raydenhui/HumanGPT/issues) if you find a bug.
->
+> [!NOTE]
 > HumanGPT is a testing tool. Do not expose it on an untrusted network without authentication in
 > front.
 

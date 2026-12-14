@@ -446,6 +446,8 @@ func (m *Model) renderToolModal() string {
 	var lines []string
 
 	if m.toolModal.step == toolStepPicker {
+		modalW := min(76, max(44, m.width-8))
+		innerW := max(28, modalW-6)
 		title := "Call Tool"
 		if m.toolModal.choice.Mode == openai.ToolChoiceRequired {
 			title += " (required)"
@@ -459,7 +461,7 @@ func (m *Model) renderToolModal() string {
 				label += " [forced]"
 			}
 			if t.Description != "" {
-				label += " — " + truncate(t.Description, 34)
+				label += " — " + truncate(t.Description, max(20, innerW-len(label)-4))
 			}
 			if i == m.toolModal.pickerIdx {
 				lines = append(lines, m.theme.itemSelected.Render(label))
@@ -467,6 +469,29 @@ func (m *Model) renderToolModal() string {
 				lines = append(lines, m.theme.itemNormal.Render(label))
 			}
 		}
+
+		selTool := m.toolModal.tools[m.toolModal.pickerIdx]
+		lines = append(lines, "", m.theme.sectionTitle.Render("Selected: "+selTool.Name))
+		if selTool.Description != "" {
+			lines = append(lines, wrapText(selTool.Description, innerW))
+		} else {
+			lines = append(lines, m.theme.muted.Render("(no description provided by caller)"))
+		}
+		fields := schema.Fields(selTool.Parameters)
+		if len(fields) == 0 {
+			lines = append(lines, m.theme.muted.Render("Parameters: none"))
+		} else {
+			var params []string
+			for _, f := range fields {
+				req := ""
+				if f.Required {
+					req = "*"
+				}
+				params = append(params, fmt.Sprintf("%s%s (%s)", f.Name, req, f.Type))
+			}
+			lines = append(lines, m.theme.muted.Render(wrapText("Parameters: "+strings.Join(params, ", "), innerW)))
+		}
+
 		if len(staged) > 0 {
 			lines = append(lines, "", m.theme.sectionTitle.Render(fmt.Sprintf("Staged (%d)", len(staged))))
 			for i, c := range staged {
@@ -474,9 +499,11 @@ func (m *Model) renderToolModal() string {
 			}
 		}
 		lines = append(lines, "", m.theme.muted.Render("Enter edit · g auto-gen · x undo · Ctrl+S send · Esc close"))
-		return m.theme.modalBox.Width(min(72, max(44, m.width-8))).Render(strings.Join(lines, "\n"))
+		return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 	}
 
+	modalW := min(80, max(48, m.width-6))
+	innerW := max(32, modalW-6)
 	tool := m.toolModal.tools[m.toolModal.pickerIdx]
 	modeTag := "form"
 	if m.toolModal.rawMode {
@@ -484,7 +511,7 @@ func (m *Model) renderToolModal() string {
 	}
 	lines = append(lines, m.theme.sectionTitle.Render(fmt.Sprintf("%s (%s)", tool.Name, modeTag)))
 	if tool.Description != "" {
-		lines = append(lines, m.theme.muted.Render(truncate(tool.Description, 60)))
+		lines = append(lines, m.theme.muted.Render(wrapText(tool.Description, innerW)))
 	}
 	lines = append(lines, "")
 
@@ -512,6 +539,22 @@ func (m *Model) renderToolModal() string {
 			}
 			lines = append(lines, fmt.Sprintf("%-26s %s", label, m.toolModal.fieldInputs[i].View()))
 		}
+		if len(m.toolModal.fields) > 0 && m.toolModal.fieldIdx < len(m.toolModal.fields) {
+			cur := m.toolModal.fields[m.toolModal.fieldIdx]
+			infoParts := []string{"Field " + cur.Name + ":"}
+			if cur.Description != "" {
+				infoParts = append(infoParts, cur.Description)
+			} else {
+				infoParts = append(infoParts, cur.Type)
+			}
+			if cur.Required {
+				infoParts = append(infoParts, "(required)")
+			}
+			if len(cur.Enum) > 0 {
+				infoParts = append(infoParts, "(use ←/→ to cycle)")
+			}
+			lines = append(lines, "", m.theme.muted.Render(wrapText(strings.Join(infoParts, " "), innerW)))
+		}
 	}
 
 	if len(m.toolModal.validationErrs) > 0 {
@@ -526,5 +569,5 @@ func (m *Model) renderToolModal() string {
 		hint = "Ctrl+G gen · Ctrl+J form · Ctrl+E $EDITOR · Ctrl+A +add · Ctrl+S send · Esc back"
 	}
 	lines = append(lines, "", m.theme.muted.Render(lipgloss.NewStyle().Render(hint)))
-	return m.theme.modalBox.Width(min(78, max(48, m.width-6))).Render(strings.Join(lines, "\n"))
+	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }

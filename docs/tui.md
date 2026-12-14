@@ -30,7 +30,7 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 - **3 Templates:** Create, edit, and delete reusable answers. Press `T` in the Queue tab (or
   `Ctrl+T` while typing) to insert one into a reply.
 - **4 Settings:** Toggle the default stream mode (`word-chunk` vs `once`), adjust the live
-  chunk delay (`+` / `-`), and manage model entries.
+  chunk delay (`+` / `-`), configure the live `/v1/*` API key (`a` / `v`), and manage model entries.
 
 ## Live typing (`word-chunk` vs `once`)
 
@@ -42,12 +42,14 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 
 ## Tool calls and structured output
 
-- **Tool picker (`t`):** Lists the tools offered in the request. If `tool_choice` forces a
+- **Tool picker (`t`):** Lists the tools offered in the request and shows the selected tool's
+  full description and parameters. If `tool_choice` forces a
   function, that tool is preselected and marked `[forced]`. If `tool_choice` is `none`, tool
   calls are disabled. If `tool_choice` is `required` or forces a tool, plain text replies are
   blocked until you stage a tool call.
-- **Schema form (`Enter` on a tool):** Shows one field per property from the tool's JSON Schema,
-  with required fields marked `*`. Press `←` / `→` (or `Ctrl+N`) to cycle enum values,
+- **Schema form (`Enter` on a tool):** Shows the full tool description, one field per property from
+  the tool's JSON Schema (required fields marked `*`), and the focused field's description below.
+  Press `←` / `→` (or `Ctrl+N`) to cycle enum values,
   `Ctrl+G` to generate valid example values, `Ctrl+J` to switch between the form and raw JSON,
   or `Ctrl+E` to edit the JSON in `$EDITOR` (or `$VISUAL`).
 - **Validation and parallel calls:** Arguments are checked against the tool's JSON Schema before
@@ -77,7 +79,8 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Queue | `d` | Discard request (`503` to client) |
 | Queue | `x` | Force timeout (`504` to client) |
 | Queue / History | `/` | Filter list (`Enter` applies, `Esc` clears) |
-| Queue / History | `PgUp` / `PgDn`, `K` / `J` | Scroll detail pane |
+| Queue / History | `Tab`, `l`, `→` | Focus prompt detail pane for scrolling (`Esc` / `Tab` / `h` returns) |
+| Queue / History | `PgUp` / `PgDn`, `Ctrl+U` / `Ctrl+D`, `K` / `J`, mouse wheel | Scroll prompt detail pane (`j`/`k`/`↑`/`↓`/`g`/`G` when detail focused) |
 | Reply box | `Ctrl+S`, `Alt+Enter` | Send answer |
 | Reply box | `Ctrl+T` | Insert template |
 | Reply box | `Ctrl+G` | Generate JSON skeleton for `response_format` |
@@ -90,4 +93,5 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 | Templates | `n`, `e` / `Enter`, `d` | New, edit, or delete template |
 | Settings | `m` / `Space` / `Enter` | Toggle default stream mode |
 | Settings | `+` / `-` | Change chunk delay by 25 ms |
+| Settings | `a` / `v` | Edit or clear `/v1/*` API key / toggle show or hide |
 | Settings | `n`, `e`, `d` | Add, edit, or delete model metadata |

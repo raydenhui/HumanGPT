@@ -120,11 +120,9 @@ func (s *Server) Handler() http.Handler {
 // ---------------------------------------------------------------- middleware
 
 func (s *Server) requireAPIKey(next http.Handler) http.Handler {
-	if s.cfg.APIKey == "" {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !bearerMatches(r, s.cfg.APIKey) {
+		key := s.effectiveAPIKey()
+		if key != "" && !bearerMatches(r, key) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, openai.InvalidAPIKey())
 			return
@@ -242,12 +240,18 @@ func storeError(w http.ResponseWriter, err error) {
 const (
 	settingStreamMode = "stream_mode"
 	settingChunkDelay = "stream_chunk_delay_ms"
+	settingAPIKey     = "api_key"
 )
 
 // Settings are the defaults the operator can change at run time.
 type Settings struct {
 	StreamMode   string `json:"stream_mode"`
 	ChunkDelayMS int    `json:"stream_chunk_delay_ms"`
+	APIKey       string `json:"api_key"`
+}
+
+func (s *Server) effectiveAPIKey() string {
+	return strings.TrimSpace(s.store.GetSetting(settingAPIKey, s.cfg.APIKey))
 }
 
 func (s *Server) settings() Settings {
@@ -259,7 +263,7 @@ func (s *Server) settings() Settings {
 	if err != nil || delay < 0 {
 		delay = int(s.cfg.ChunkDelay / time.Millisecond)
 	}
-	return Settings{StreamMode: mode, ChunkDelayMS: delay}
+	return Settings{StreamMode: mode, ChunkDelayMS: delay, APIKey: s.effectiveAPIKey()}
 }
 
 // ---------------------------------------------------------------- models

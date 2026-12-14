@@ -622,3 +622,43 @@ func TestHealthAndRoot(t *testing.T) {
 		t.Fatal(r.status)
 	}
 }
+
+func TestSettingsAPIKeyLiveUpdate(t *testing.T) {
+	h := newHarness(t)
+
+	// Starts in open ("any") mode.
+	if r := h.do(http.MethodGet, "/v1/models", ""); r.status != 200 {
+		t.Fatalf("expected 200 without key, got %d", r.status)
+	}
+
+	// Set a live API key through settings.
+	rPut := h.do(http.MethodPut, "/api/settings", `{"api_key":"sk-live-123"}`)
+	if rPut.status != 200 || decodeMap(t, rPut.body)["api_key"] != "sk-live-123" {
+		t.Fatalf("put settings failed: %d %s", rPut.status, rPut.body)
+	}
+	meta := decodeMap(t, h.do(http.MethodGet, "/api/meta", "").body)
+	if meta["api_key_mode"] != "fixed" {
+		t.Fatalf("api_key_mode=%v, want fixed", meta["api_key_mode"])
+	}
+	if r := h.do(http.MethodGet, "/v1/models", ""); r.status != 401 {
+		t.Fatalf("missing key should return 401, got %d", r.status)
+	}
+	if r := h.do(http.MethodGet, "/v1/models", "", "Authorization", "Bearer wrong"); r.status != 401 {
+		t.Fatalf("wrong key should return 401, got %d", r.status)
+	}
+	if r := h.do(http.MethodGet, "/v1/models", "", "Authorization", "Bearer sk-live-123"); r.status != 200 {
+		t.Fatalf("matching key should return 200, got %d", r.status)
+	}
+
+	// Clearing the key returns to "any" mode.
+	if r := h.do(http.MethodPut, "/api/settings", `{"api_key":""}`); r.status != 200 {
+		t.Fatalf("clear key failed: %d %s", r.status, r.body)
+	}
+	meta = decodeMap(t, h.do(http.MethodGet, "/api/meta", "").body)
+	if meta["api_key_mode"] != "any" {
+		t.Fatalf("api_key_mode=%v, want any", meta["api_key_mode"])
+	}
+	if r := h.do(http.MethodGet, "/v1/models", ""); r.status != 200 {
+		t.Fatalf("cleared key should allow 200, got %d", r.status)
+	}
+}
