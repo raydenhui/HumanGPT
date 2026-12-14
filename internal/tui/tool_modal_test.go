@@ -2,12 +2,14 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/raydenhui/HumanGPT/internal/openai"
 )
 
@@ -286,6 +288,15 @@ func TestStructuredOutputValidationAndSkeleton(t *testing.T) {
 }
 
 func TestExternalEditorMissingAndLoaded(t *testing.T) {
+	origGOOS := editorGOOS
+	origLook := editorLookPath
+	t.Cleanup(func() {
+		editorGOOS = origGOOS
+		editorLookPath = origLook
+	})
+	editorGOOS = "linux"
+	editorLookPath = func(string) (string, error) { return "", errors.New("not found") }
+
 	h := newTUIHarness(t)
 	h.park("/v1/chat/completions", weatherToolsBody)
 	h.drive(h.m.Init())
@@ -299,17 +310,182 @@ func TestExternalEditorMissingAndLoaded(t *testing.T) {
 		t.Fatalf("expected $EDITOR hint, got %q", h.m.toast)
 	}
 
-	tmp, err := os.CreateTemp("", "humangpt-ed-test-*.json")
+	// Verify currentToolEditorJSON includes all fields (required empty "", optional typed or null).
+	editorJSON := h.m.currentToolEditorJSON()
+	var skel map[string]any
+	if err := json.Unmarshal([]byte(editorJSON), &skel); err != nil {
+		t.Fatalf("currentToolEditorJSON invalid JSON: %v\n%s", err, editorJSON)
+	}
+	if v, ok := skel["city"]; !ok || v != "" {
+		t.Fatalf("expected required empty city=\"\", got ok=%v val=%#v", ok, v)
+	}
+	if skel["unit"] != "celsius" {
+		t.Fatalf("expected unit=celsius, got %#v", skel["unit"])
+	}
+
+	// Returning from editor in form mode syncs valid schema keys back to form fields.
+	tmpForm, err := os.CreateTemp("", "humangpt-ed-form-*.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = tmp.WriteString(`{"city":"Tokyo"}`)
-	tmp.Close()
-
-	_, cmd := h.m.Update(editorFinishedMsg{path: tmp.Name()})
+	_, _ = tmpForm.WriteString(`{"city":"Tokyo","unit":null}`)
+	tmpForm.Close()
+	_, cmd := h.m.Update(editorFinishedMsg{path: tmpForm.Name(), fromForm: true})
 	h.drive(cmd)
-	if !h.m.toolModal.rawMode || h.m.toolModal.rawInput.Value() != `{"city":"Tokyo"}` {
+	if h.m.toolModal.rawMode {
+		t.Fatal("expected form mode preserved after editor sync")
+	}
+	if got := h.m.toolModal.fieldInputs[0].Value(); got != "Tokyo" {
+		t.Fatalf("city=%q, want Tokyo", got)
+	}
+	if got := h.m.toolModal.fieldInputs[1].Value(); got != "" {
+		t.Fatalf("unit=%q, want empty after optional null", got)
+	}
+
+	// Returning from raw mode (or with extra keys) loads into raw JSON mode.
+	tmpRaw, err := os.CreateTemp("", "humangpt-ed-raw-*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tmpRaw.WriteString(`{"city":"Osaka"}`)
+	tmpRaw.Close()
+	_, cmd = h.m.Update(editorFinishedMsg{path: tmpRaw.Name(), fromForm: false})
+	h.drive(cmd)
+	if !h.m.toolModal.rawMode || h.m.toolModal.rawInput.Value() != `{"city":"Osaka"}` {
 		t.Fatalf("rawMode=%v val=%q", h.m.toolModal.rawMode, h.m.toolModal.rawInput.Value())
+	}
+}
+
+func TestToolFormMultilineWrapNavigationAndResize(t *testing.T) {
+	h := newTUIHarness(t)
+	body := `{
+		"model": "human-gpt",
+		"messages": [{"role": "user", "content": "Run command"}],
+		"tools": [{
+			"type": "function",
+			"function": {
+				"name": "run_cmd",
+				"description": "Execute a shell command",
+				"parameters": {
+					"type": "object",
+					"required": ["command"],
+					"properties": {
+						"command": {"type": "string", "description": "Shell command"},
+						"cwd": {"type": "string", "description": "Working directory"},
+						"timeout": {"type": "integer", "description": "Timeout seconds"}
+					}
+				}
+			}
+		}]
+	}`
+	ch := h.park("/v1/chat/completions", body)
+	defer func() {
+		if h.m.selectedItem() != nil {
+			_ = h.c.Discard(t.Context(), h.m.selectedItem().ID)
+			(<-ch).Body.Close()
+		}
+	}()
+	h.drive(h.m.Init())
+
+	h.sendKey(keyChar("t"))
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+
+	// Type a long multiline string into command (field 0): Enter inserts newline in string fields.
+	longLine := "echo first line with enough words to wrap across multiple visual rows in the tool form"
+	h.sendRunes(longLine)
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendRunes("echo second line")
+
+	if !strings.Contains(h.m.toolModal.fieldInputs[0].Value(), "\n") {
+		t.Fatalf("expected Enter to insert newline in string field, got %q", h.m.toolModal.fieldInputs[0].Value())
+	}
+	view := h.m.View()
+	if !strings.Contains(view, "echo second line") {
+		t.Fatalf("expected multiline command visible in form view:\n%s", view)
+	}
+
+	// Up key inside multiline field moves up within the field rather than jumping away immediately.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyUp})
+	if h.m.toolModal.fieldIdx != 0 {
+		t.Fatalf("expected Up from line 1 to stay on field 0, got fieldIdx=%d", h.m.toolModal.fieldIdx)
+	}
+
+	// Navigating down past the last line moves to the next field (cwd).
+	h.sendKey(tea.KeyMsg{Type: tea.KeyDown})
+	h.sendKey(tea.KeyMsg{Type: tea.KeyDown})
+	if h.m.toolModal.fieldIdx != 1 {
+		t.Fatalf("expected Down from bottom of field 0 to move to field 1, got %d", h.m.toolModal.fieldIdx)
+	}
+
+	// Resizing updates textarea widths and stays within terminal bounds at 80x24 and 120x34.
+	wBefore := h.m.toolModal.fieldInputs[0].Width()
+	_, _ = h.m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if h.m.toolModal.fieldInputs[0].Width() >= wBefore {
+		t.Fatalf("expected form field width to shrink on 80x24: before=%d after=%d", wBefore, h.m.toolModal.fieldInputs[0].Width())
+	}
+	if gotH := lipgloss.Height(h.m.View()); gotH > 24 {
+		t.Fatalf("form overflowed 80x24: got %d lines", gotH)
+	}
+	_, _ = h.m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	if gotH := lipgloss.Height(h.m.View()); gotH > 34 {
+		t.Fatalf("form overflowed 120x34: got %d lines", gotH)
+	}
+}
+
+func TestToolFormToRawIncludesAllFieldsAndStripsOptionalNulls(t *testing.T) {
+	h := newTUIHarness(t)
+	ch := h.park("/v1/chat/completions", `{
+		"model": "human-gpt",
+		"messages": [{"role": "user", "content": "Search"}],
+		"tools": [{
+			"type": "function",
+			"function": {
+				"name": "search_files",
+				"parameters": {
+					"type": "object",
+					"required": ["query"],
+					"properties": {
+						"query": {"type": "string"},
+						"dir": {"type": "string"},
+						"limit": {"type": "integer"}
+					}
+				}
+			}
+		}]
+	}`)
+	h.drive(h.m.Init())
+
+	h.sendKey(keyChar("t"))
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendRunes("main")
+
+	// Ctrl+J converts form to raw JSON showing required + optional null attributes.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlJ})
+	rawVal := h.m.toolModal.rawInput.Value()
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(rawVal), &doc); err != nil {
+		t.Fatalf("invalid raw JSON: %v\n%s", err, rawVal)
+	}
+	if doc["query"] != "main" {
+		t.Fatalf("query=%#v", doc["query"])
+	}
+	if v, ok := doc["dir"]; !ok || v != nil {
+		t.Fatalf("expected dir=null in raw JSON, got ok=%v v=%#v", ok, v)
+	}
+	if v, ok := doc["limit"]; !ok || v != nil {
+		t.Fatalf("expected limit=null in raw JSON, got ok=%v v=%#v", ok, v)
+	}
+
+	// Submitting raw JSON drops untouched optional nulls so schema validation passes.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	resp := <-ch
+	defer resp.Body.Close()
+	rawResp, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 after stripping optional nulls, got %d: %s", resp.StatusCode, rawResp)
+	}
+	if strings.Contains(string(rawResp), `"limit":null`) || strings.Contains(string(rawResp), `"dir":null`) {
+		t.Fatalf("expected optional nulls stripped from tool arguments: %s", rawResp)
 	}
 }
 

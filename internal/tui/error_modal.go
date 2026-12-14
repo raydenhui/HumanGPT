@@ -153,11 +153,20 @@ func newCustomErrorInputs() [4]textinput.Model {
 	return out
 }
 
+func (m *Model) syncErrorModalWidths() {
+	modalW := min(64, max(44, m.width-8))
+	inW := max(16, modalW-4-13)
+	for i := range m.errorModal.customIn {
+		m.errorModal.customIn[i].Width = inW
+	}
+}
+
 func (m *Model) openErrorModal() tea.Cmd {
 	sel := m.selectedItem()
 	if sel == nil {
 		return nil
 	}
+	m.clearSelection()
 	m.composing = false
 	m.composer.Blur()
 	m.errorModal = errorModal{
@@ -168,6 +177,7 @@ func (m *Model) openErrorModal() tea.Cmd {
 		isStream:  sel.Stream,
 		customIn:  newCustomErrorInputs(),
 	}
+	m.syncErrorModalWidths()
 	return nil
 }
 
@@ -303,7 +313,7 @@ func (m *Model) renderErrorModal() string {
 			"",
 		}
 		for i := range m.errorModal.customIn {
-			lines = append(lines, m.errorModal.customIn[i].View())
+			lines = append(lines, m.mark(fmt.Sprintf("err:field:%d", i), m.errorModal.customIn[i].View()))
 		}
 		lines = append(lines, "", m.theme.muted.Render("Tab field · Enter / Ctrl+S send · Esc back"))
 		return m.theme.modalBox.Width(min(64, max(44, m.width-8))).Render(strings.Join(lines, "\n"))
@@ -319,18 +329,22 @@ func (m *Model) renderErrorModal() string {
 		if !m.errorModal.isStream && (p.key == "7" || p.key == "8") {
 			label += " (non-stream)"
 		}
+		var row string
 		if i == m.errorModal.idx {
-			lines = append(lines, m.theme.itemSelected.Width(48).Render(label))
+			row = m.theme.itemSelected.Width(48).Render(label)
 		} else {
-			lines = append(lines, m.theme.itemNormal.Width(48).Render(label))
+			row = m.theme.itemNormal.Width(48).Render(label)
 		}
+		lines = append(lines, m.mark(fmt.Sprintf("err:preset:%d", i), row))
 	}
 	customLabel := "[9] Custom status / delay..."
+	var customRow string
 	if m.errorModal.idx == len(errorPresets) {
-		lines = append(lines, m.theme.itemSelected.Width(48).Render(customLabel))
+		customRow = m.theme.itemSelected.Width(48).Render(customLabel)
 	} else {
-		lines = append(lines, m.theme.itemNormal.Width(48).Render(customLabel))
+		customRow = m.theme.itemNormal.Width(48).Render(customLabel)
 	}
+	lines = append(lines, m.mark("err:custom", customRow))
 	lines = append(lines, "", m.theme.muted.Render("1-9 or Enter · j/k move · Esc cancel"))
 	return m.theme.modalBox.Render(strings.Join(lines, "\n"))
 }

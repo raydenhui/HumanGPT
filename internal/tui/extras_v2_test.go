@@ -528,3 +528,18 @@ func TestImageViewerModalZoomCycleOpenAndBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestQuickSnippetsByOS(t *testing.T) {
+	h := newTUIHarness(t)
+	h.drive(h.m.Init())
+
+	_, winCurl := h.m.buildQuickSnippetsForOS("windows")
+	if !strings.HasPrefix(winCurl, "curl.exe ") || strings.Contains(winCurl, "'") || !strings.Contains(winCurl, `\"model\"`) {
+		t.Fatalf("unexpected windows curl snippet: %q", winCurl)
+	}
+
+	_, unixCurl := h.m.buildQuickSnippetsForOS("linux")
+	if !strings.HasPrefix(unixCurl, "curl ") || strings.HasPrefix(unixCurl, "curl.exe ") || !strings.Contains(unixCurl, `'Content-Type: application/json'`) {
+		t.Fatalf("unexpected unix curl snippet: %q", unixCurl)
+	}
+}

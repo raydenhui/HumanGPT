@@ -212,3 +212,119 @@ func TestFieldsOrderAndBuildObject(t *testing.T) {
 		t.Fatal("FormatFieldValue")
 	}
 }
+
+func TestDynamicExampleGeneration(t *testing.T) {
+	s := `{
+		"type": "object",
+		"properties": {
+			"file_path": {"type": "string"},
+			"targetFile": {"type": "string"},
+			"working_dir": {"type": "string"},
+			"command": {"type": "string"},
+			"file_pattern": {"type": "string"},
+			"targetURL": {"type": "string"},
+			"branch": {"type": "string"},
+			"regex": {"type": "string"},
+			"sql_query": {"type": "string"},
+			"input": {"type": "string", "description": "Shell command to execute in the sandbox"},
+			"target": {"type": "string", "description": "File path to read"},
+			"single_ex": {"type": "string", "example": "custom-ex"},
+			"port": {"type": "integer"},
+			"limit": {"type": "integer"},
+			"timeout_ms": {"type": "integer"},
+			"bounded_limit": {"type": "integer", "maximum": 5}
+		}
+	}`
+	out := mustGenerateAndValidate(t, s)
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"file_path":     "src/example.txt",
+		"targetFile":    "src/example.txt",
+		"working_dir":   "./workspace",
+		"command":       "echo hello",
+		"file_pattern":  "**/*.go",
+		"targetURL":     "https://example.com",
+		"branch":        "main",
+		"regex":         "TODO|FIXME",
+		"sql_query":     "SELECT id, name FROM items LIMIT 10",
+		"input":         "echo hello",
+		"target":        "src/example.txt",
+		"single_ex":     "custom-ex",
+		"port":          float64(8080),
+		"limit":         float64(10),
+		"timeout_ms":    float64(1000),
+		"bounded_limit": float64(5),
+	}
+	for k, w := range want {
+		if doc[k] != w {
+			t.Errorf("%s: got %#v, want %#v", k, doc[k], w)
+		}
+	}
+}
+
+func TestBuildEditorObjectAndStripOptionalNulls(t *testing.T) {
+	s := json.RawMessage(`{
+		"type": "object",
+		"required": ["path", "count", "flags", "meta", "dry_run"],
+		"properties": {
+			"path": {"type": "string"},
+			"count": {"type": "integer"},
+			"flags": {"type": "array"},
+			"meta": {"type": "object"},
+			"dry_run": {"type": "boolean"},
+			"opt_str": {"type": "string"},
+			"opt_nullable": {"type": ["string", "null"]},
+			"opt_int": {"type": "integer"}
+		}
+	}`)
+	fields := Fields(s)
+	editorJSON, err := BuildEditorObject(fields, map[string]string{
+		"path":    "README.md",
+		"opt_int": "bad-int",
+	})
+	if err != nil {
+		t.Fatalf("BuildEditorObject: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(editorJSON), &doc); err != nil {
+		t.Fatalf("invalid JSON from BuildEditorObject: %v\n%s", err, editorJSON)
+	}
+	if doc["path"] != "README.md" || doc["count"] != float64(0) || doc["dry_run"] != false {
+		t.Fatalf("unexpected required defaults: %v", doc)
+	}
+	if arr, ok := doc["flags"].([]any); !ok || len(arr) != 0 {
+		t.Fatalf("expected empty array for required flags, got %#v", doc["flags"])
+	}
+	if m, ok := doc["meta"].(map[string]any); !ok || len(m) != 0 {
+		t.Fatalf("expected empty object for required meta, got %#v", doc["meta"])
+	}
+	if v, exists := doc["opt_str"]; !exists || v != nil {
+		t.Fatalf("expected optional empty opt_str=null, got exists=%v val=%#v", exists, v)
+	}
+	if doc["opt_int"] != "bad-int" {
+		t.Fatalf("expected partial invalid value preserved, got %#v", doc["opt_int"])
+	}
+
+	// StripOptionalNulls removes optional non-nullable nulls, preserves nullable and required nulls.
+	raw := `{"path":null,"count":1,"flags":[],"meta":{},"dry_run":false,"opt_str":null,"opt_nullable":null}`
+	stripped := StripOptionalNulls(s, raw)
+	var after map[string]any
+	if err := json.Unmarshal([]byte(stripped), &after); err != nil {
+		t.Fatalf("StripOptionalNulls invalid JSON: %v", err)
+	}
+	if _, hasOptStr := after["opt_str"]; hasOptStr {
+		t.Fatalf("expected opt_str null stripped, got %v", after)
+	}
+	if v, hasNullable := after["opt_nullable"]; !hasNullable || v != nil {
+		t.Fatalf("expected opt_nullable=null preserved, got %v", after)
+	}
+	if v, hasReq := after["path"]; !hasReq || v != nil {
+		t.Fatalf("expected required path=null preserved for validation, got %v", after)
+	}
+	if bad := StripOptionalNulls(s, "{not-json"); bad != "{not-json" {
+		t.Fatalf("expected invalid JSON returned unchanged, got %q", bad)
+	}
+}

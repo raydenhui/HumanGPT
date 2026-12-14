@@ -147,6 +147,14 @@ type Client struct {
 	stream   *http.Client
 }
 
+func normalizeOSUsername(raw string) string {
+	s := strings.TrimSpace(raw)
+	if i := strings.LastIndexAny(s, `\/`); i >= 0 {
+		s = strings.TrimSpace(s[i+1:])
+	}
+	return s
+}
+
 // New builds a Client targeting baseURL (for example "http://127.0.0.1:8000").
 // When operator is empty, it falls back to HUMANGPT_OPERATOR, the OS username,
 // or "operator".
@@ -157,8 +165,8 @@ func New(baseURL, token, operator string) *Client {
 		operator = strings.TrimSpace(os.Getenv("HUMANGPT_OPERATOR"))
 	}
 	if operator == "" {
-		if u, err := user.Current(); err == nil && strings.TrimSpace(u.Username) != "" {
-			operator = u.Username
+		if u, err := user.Current(); err == nil {
+			operator = normalizeOSUsername(u.Username)
 		}
 	}
 	if operator == "" {
