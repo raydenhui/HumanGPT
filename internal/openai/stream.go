@@ -31,10 +31,14 @@ type Stream interface {
 
 // NewStream returns the stream encoder for an endpoint.
 func NewStream(endpoint string, meta Meta, includeUsage bool) Stream {
-	if endpoint == EndpointResponses {
+	switch endpoint {
+	case EndpointResponses:
 		return &ResponsesStream{meta: meta}
+	case EndpointCompletions:
+		return &CompletionStream{meta: meta, includeUsage: includeUsage}
+	default:
+		return &ChatStream{meta: meta, includeUsage: includeUsage}
 	}
-	return &ChatStream{meta: meta, includeUsage: includeUsage}
 }
 
 // ---------------------------------------------------------------- chat
@@ -76,6 +80,9 @@ func (s *ChatStream) Delta(text string) []string {
 func (s *ChatStream) Finish(envelope any, a Answer) []string {
 	env := envelope.(*ChatCompletion)
 	frames := s.Delta(MissingSuffix(s.emitted.String(), a.Text))
+	if a.Refusal != "" {
+		frames = append(frames, s.chunk(map[string]any{"refusal": a.Refusal}, nil))
+	}
 	for i, c := range a.ToolCalls {
 		frames = append(frames, s.chunk(map[string]any{"tool_calls": []any{map[string]any{
 			"index": i, "id": c.ID, "type": "function",
@@ -186,6 +193,26 @@ func (s *ResponsesStream) Finish(envelope any, a Answer) []string {
 	for _, out := range env.Output {
 		switch item := out.(type) {
 		case MessageItem:
+			if len(item.Content) > 0 && item.Content[0].Type == "refusal" {
+				id := item.ID
+				blank := item
+				blank.Content, blank.Status = []OutputText{}, "in_progress"
+				frames = append(frames,
+					s.event("response.output_item.added", map[string]any{"output_index": index, "item": blank}),
+					s.event("response.content_part.added", map[string]any{
+						"item_id": id, "output_index": index, "content_index": 0,
+						"part": OutputText{Type: "refusal"},
+					}),
+					s.event("response.refusal.done", map[string]any{
+						"item_id": id, "output_index": index, "content_index": 0, "refusal": item.Content[0].Refusal,
+					}),
+					s.event("response.content_part.done", map[string]any{
+						"item_id": id, "output_index": index, "content_index": 0, "part": item.Content[0],
+					}),
+					s.event("response.output_item.done", map[string]any{"output_index": index, "item": item}),
+				)
+				break
+			}
 			frames = append(frames, s.openMessage()...)
 			text := item.Content[0].Text
 			frames = append(frames,

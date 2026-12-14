@@ -121,6 +121,9 @@ func countInputItems(items []any) int {
 // CompletionTokens estimates the tokens of an answer, including tool calls.
 func CompletionTokens(a Answer) int {
 	total := Tokens(a.Text)
+	if a.Refusal != "" {
+		total += Tokens(a.Refusal)
+	}
 	for _, c := range a.ToolCalls {
 		total += Tokens(c.Name + c.Arguments)
 	}
