@@ -10,22 +10,26 @@ off.
 | `HOST` | `127.0.0.1` | Bind address. `--host` overrides it. |
 | `PORT` | `8000` | Bind port. `--port` overrides it. |
 | `DB_PATH` | `data/humangpt.db` | SQLite file. Missing folders are created. |
-| `OPENAI_API_KEY` | *(unset)* | Unset: any Bearer key, or none, is accepted. Set: `/v1/*` calls must send exactly this key or get `401 invalid_api_key`. The UI and `/api/*` never need a key. |
+| `OPENAI_API_KEY` | *(unset)* | Unset: any Bearer key, or none, is accepted. Set: `/v1/*` calls must send exactly this key or get `401 invalid_api_key`. |
+| `OPERATOR_TOKEN` | *(unset)* | Optional Bearer token required for `/api/*` and `humangpt attach`. Needed when binding to `0.0.0.0` outside localhost. |
 | `MOCK_REQUEST_TIMEOUT_S` | `600` | How long a request may wait before its client gets `504 request_timeout`. `0` turns the timeout off. |
 | `MOCK_STREAM_CHUNK_DELAY_MS` | `0` | Pause between words in `word-chunk` streaming. `0` sends each word as fast as the operator types. |
-| `MOCK_STREAM_MODE` | `word-chunk` | Default stream mode, `word-chunk` or `once`. The Settings page can change it. |
+| `MOCK_STREAM_MODE` | `word-chunk` | Default stream mode, `word-chunk` or `once`. Settings can change it live. |
 | `MODELS_CONFIG` | `models.json` | JSON model list: `{"models": [{"id", "created", "owned_by"}]}`. |
-| `CORS_ORIGINS` | `*` | Comma-separated allowed origins. The UI is same-origin, so this only matters for JavaScript on another origin. |
-| `UI_SSE_KEEPALIVE_S` | `25` | Keepalive interval for the UI's `/events` stream. |
-| `UI_POLL_INTERVAL_S` | `10` | Reserved for a polling fallback in the UI. |
+| `RULES_FILE` | *(unset)* | Path to a YAML rules file (`--rules` overrides it). See [automation.md](automation.md). |
+| `RECORD_DIR` | *(unset)* | Directory where answered requests are written as JSON fixtures (`--record` overrides it). |
+| `REPLAY_DIR` | *(unset)* | Directory of recorded JSON fixtures replayed automatically (`--replay` overrides it). |
+| `CORS_ORIGINS` | `*` | Comma-separated allowed origins for browser clients calling `/v1` or `/api` directly. |
+| `UI_SSE_KEEPALIVE_S` | `25` | Keepalive interval for the `/api/events` SSE stream. |
 
 ## Command line
 
+```sh
+humangpt [--host HOST] [--port PORT] [--db PATH] [--models PATH] [--rules FILE] [--record DIR] [--replay DIR] [--operator NAME] [--env-file PATH]
+humangpt serve [same server flags]
+humangpt attach [url] [--token TOKEN] [--operator NAME]
+humangpt rules check <file>
 ```
-humangpt [--host HOST] [--port PORT] [--env-file PATH] [--workers 1]
-```
-
-`--workers` must be `1`. See [architecture.md](architecture.md#one-worker-only).
 
 ## Security
 

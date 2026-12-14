@@ -1,4 +1,4 @@
-.PHONY: install run test test-ui lint build-ui build go-build go-test test-compat
+.PHONY: install run test test-ui lint build-ui build go-build go-test test-compat test-install
 
 # Convenience wrapper. For a one-command install without touching your system
 # Python, prefer:   pipx run humangpt
@@ -35,3 +35,6 @@ go-test:
 
 test-compat:
 	python -m pytest compat -q
+
+test-install:
+	sh -n install.sh && bash scripts/test_install.sh

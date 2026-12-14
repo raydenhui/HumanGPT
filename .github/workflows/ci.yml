@@ -195,6 +195,9 @@ jobs:
       - name: Build static binary
         run: CGO_ENABLED=0 go build -o ./bin/humangpt ./cmd/humangpt
 
+      - name: Validate example rules
+        run: ./bin/humangpt rules check examples/rules.example.yaml
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -236,3 +239,42 @@ jobs:
           path: compat-results.xml
           if-no-files-found: ignore
           retention-days: 14
+
+  distribution:
+    name: Distribution (install.sh & Docker)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: true
+
+      - name: Test install.sh
+        run: |
+          sh -n install.sh
+          bash scripts/test_install.sh
+
+      - name: Validate docker-compose.yml
+        run: docker compose config -q
+
+      - name: Build and smoke-test Docker image
+        run: |
+          docker build --build-arg VERSION=ci-test -t humangpt:ci .
+          docker run --rm humangpt:ci version | grep -q "humangpt ci-test"
+          trap 'docker rm -f humangpt-smoke >/dev/null 2>&1 || true' EXIT
+          docker run -d --name humangpt-smoke -p 18000:8000 humangpt:ci
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18000/healthz >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS http://127.0.0.1:18000/healthz | grep -q '"ok":true'
+          curl -fsS -X POST http://127.0.0.1:18000/v1/embeddings \
+            -H 'Content-Type: application/json' \
+            -d '{"model":"human-gpt","input":"smoke"}' | grep -q '"object":"list"'

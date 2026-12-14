@@ -5,55 +5,52 @@
 
 **A human-in-the-loop, OpenAI-compatible mock API for QA and testing.**
 
-No model writes the answers. Every request to the `/v1` API is saved and parked in a queue. A
-person answers it in a web UI, and the reply goes back to the caller in the OpenAI response
-shape. Use it to test SDK wiring, prompts, tool calls, streaming, and vision input, with saved
-templates for repeatable regression tests.
+No model writes the answers. Every request to `/v1` is saved and parked in a queue. You answer it
+from a keyboard-driven terminal UI (or automate repeat cases with YAML rules and recorded
+fixtures), and the caller gets the exact OpenAI wire format back.
 
 > [!WARNING]
-> **AI-generated project.** Most of this code was written by an AI coding assistant. It is open
-> source so you can read, check, and adapt it, but use it with care: the wire formats, edge
-> cases, and security have not been fully checked. Please
+> **AI-generated project.** Most of this code was written by an AI coding assistant. Read and check
+> it before relying on it in sensitive environments. Please
 > [open an issue](https://github.com/raydenhui/HumanGPT/issues) if you find a bug.
 >
-> It is a testing tool. Do not run it on an untrusted network or expose it publicly without a
-> reverse proxy and authentication in front.
+> HumanGPT is a testing tool. Do not expose it on an untrusted network without authentication in
+> front.
 
 ## Features
 
-- `GET /v1/models`, `POST /v1/chat/completions`, and `POST /v1/responses`, compatible with the
-  official `openai` SDK.
-- Streaming that sends each word as the operator types it, or the whole answer at once.
-- Tool-call answers, vision input (`image_url` and `input_image`), and OpenAI-style errors.
-- Operator UI with a live queue, request history, answer templates, and a model editor.
-- One process, one SQLite file. No Node needed to run it.
+- **Single static binary:** Zero runtime dependencies (`CGO_ENABLED=0`), SQLite storage built in,
+  or run in Docker with `docker compose up -d`.
+- **Keyboard-first TUI:** Queue, History, Templates, and Settings tabs; live `word-chunk` or `once`
+  streaming; multi-operator support with `humangpt attach`.
+- **Schema-aware tool calls & structured output:** Pick tools from the request, fill generated
+  schema forms or open `$EDITOR`, validate JSON arguments, send parallel calls, and check
+  `response_format` schemas.
+- **Automation & error injection:** YAML rules (`auto` and `suggest`), session record and replay,
+  plus one-key error presets (`429` with `Retry-After`, `500`, `400`, `401`, `length`,
+  `content_filter`, slow stream, mid-stream drop).
+- **OpenAI wire compatibility:** `/v1/models`, `/v1/chat/completions`, `/v1/responses`,
+  `/v1/completions`, and `/v1/embeddings`, tested against the official `openai` Python SDK.
+
+> Note: The legacy Python + React web server is still present on `main` during the v2 transition
+> and will be retired in the final cleanup stage.
 
 ## Install
 
-Python 3.11 or newer.
-
 ```sh
-# Run without installing (needs pipx)
-pipx run --spec git+https://github.com/raydenhui/HumanGPT humangpt
+# Linux / macOS single binary
+curl -fsSL https://raw.githubusercontent.com/raydenhui/HumanGPT/main/install.sh | sh
 
-# Or install into the current environment
-pip install git+https://github.com/raydenhui/HumanGPT
-humangpt
+# Or run with Docker Compose
+docker compose up -d
 ```
 
-From a checkout:
-
-```sh
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-cp .env.example .env     # optional
-make run                 # or: humangpt
-```
+See [docs/install.md](docs/install.md) for GitHub Releases archives, `go install`, and Compose
+attached TUI instructions.
 
 ## Quick start
 
-Start the server, then open the operator UI at <http://127.0.0.1:8000/>. Point any OpenAI client
-at `http://127.0.0.1:8000/v1`:
+Run `humangpt`, then point any OpenAI SDK client at `http://127.0.0.1:8000/v1`:
 
 ```python
 from openai import OpenAI
@@ -62,29 +59,31 @@ client = OpenAI(api_key="any-key-works-locally", base_url="http://127.0.0.1:8000
 reply = client.chat.completions.create(
     model="human-gpt",
     messages=[{"role": "user", "content": "Hello?"}],
-)  # waits here until someone answers in the UI
+)  # waits here until you answer in the TUI (or a rule matches)
 print(reply.choices[0].message.content)
 ```
 
-See [`examples/sdk_quickstart.py`](examples/sdk_quickstart.py) for streaming, tool calls, and
-the Responses API.
+See [`examples/sdk_quickstart.py`](examples/sdk_quickstart.py) and
+[`examples/rules.example.yaml`](examples/rules.example.yaml).
 
 ## Documentation
 
-- [API reference](docs/api.md): routes, errors, usage numbers, and streaming formats
-- [Operator UI](docs/operator-ui.md): pages, claims, and working on the UI
-- [Configuration](docs/configuration.md): environment variables, CLI, and security
-- [Architecture](docs/architecture.md): request flow, data model, restarts, and adding an endpoint
-- [Testing](docs/testing.md): test layout, fixtures, and CI
+- [Install](docs/install.md): binary install, `install.sh`, GoReleaser archives, and Docker Compose
+- [Operator TUI](docs/tui.md): modes, tabs, tool forms, error menu, and keybindings
+- [Automation](docs/automation.md): YAML rules, record/replay fixtures, and error injection
+- [API reference](docs/api.md): `/v1` routes, errors, usage estimate, and streaming formats
+- [Operator API](docs/operator-api.md): `/api/*` JSON and SSE routes for `humangpt attach`
+- [Configuration](docs/configuration.md): environment variables, CLI flags, and security
+- [Testing](docs/testing.md): Go tests, SDK compat suite, Python/UI tests, and CI
 - [AGENTS.md](AGENTS.md): guide for contributors and coding agents
 
 ## Development
 
 ```sh
-make lint            # ruff
-python -m pytest -q  # Python tests
-make test-ui         # UI unit tests (Node 20+)
-make build-ui        # rebuild the committed UI bundle after changing ui/
+make go-build        # build static binary to bin/humangpt
+make go-test         # go vet + go test -race
+make test-compat     # run openai-python SDK suite against Go binary
+make test-install    # verify install.sh against a local archive + checksums
 ```
 
 ## License
