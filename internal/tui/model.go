@@ -1,0 +1,1267 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/raydenhui/HumanGPT/internal/client"
+	"github.com/raydenhui/HumanGPT/internal/openai"
+)
+
+const (
+	tabQueue = iota
+	tabHistory
+	tabTemplates
+	tabSettings
+)
+
+// Options configures the operator TUI.
+type Options struct {
+	Client      *client.Client
+	ServerLabel string
+	DisableSSE  bool // skips the background SSE stream (used by deterministic tests)
+}
+
+// Run launches the interactive Bubble Tea program and blocks until it exits.
+func Run(ctx context.Context, opts Options) error {
+	m := New(opts)
+	m.ctx = ctx
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
+	_, err := p.Run()
+	return err
+}
+
+type deltaWork struct {
+	requestID string
+	text      string
+}
+
+type submitWork struct {
+	requestID string
+	text      string
+}
+
+// Model is the Bubble Tea state for the operator UI.
+type Model struct {
+	ctx         context.Context
+	client      *client.Client
+	serverLabel string
+	disableSSE  bool
+	theme       theme
+
+	width  int
+	height int
+
+	activeTab int
+	connected bool
+	meta      *client.Meta
+
+	pending       []client.RequestItem
+	pendingIdx    int
+	pendingFilter string
+
+	history       []client.RequestItem
+	historyIdx    int
+	historyFilter string
+
+	filtering   bool
+	filterInput textinput.Model
+
+	detail   *client.RequestDetail
+	detailID string
+	showRaw  bool
+	viewport viewport.Model
+
+	composer  textarea.Model
+	composing bool
+	drafts    map[string]string
+	locked    map[string]string
+
+	deltaQueue    []deltaWork
+	deltaInFlight bool
+	pendingSubmit *submitWork
+	submitting    bool
+
+	templates    []client.Template
+	tplIdx       int
+	tplPicking   bool
+	tplPickIdx   int
+	tplEditing   bool
+	tplNameInput textinput.Model
+	tplBodyInput textarea.Model
+	tplFocusBody bool
+
+	settings       client.Settings
+	models         []client.ModelEntry
+	settingsIdx    int
+	modelEditing   bool
+	modelAdding    bool
+	modelIDInput   textinput.Model
+	modelDescInput textinput.Model
+	modelFocusDesc bool
+
+	showHelp   bool
+	toast      string
+	toastIsErr bool
+	toastSeq   int
+
+	sseEvents <-chan client.Event
+	sseErrc   <-chan error
+	sseCancel context.CancelFunc
+}
+
+// New builds a Model ready for tea.NewProgram or direct test driving.
+func New(opts Options) *Model {
+	comp := textarea.New()
+	comp.Placeholder = "Type your answer... (Ctrl+S or Alt+Enter to send)"
+	comp.ShowLineNumbers = false
+	comp.Prompt = ""
+	comp.SetHeight(4)
+	comp.SetWidth(60)
+
+	filterIn := textinput.New()
+	filterIn.Placeholder = "Filter by id, model, or snippet..."
+	filterIn.Prompt = "/ "
+
+	tplName := textinput.New()
+	tplName.Placeholder = "Template name"
+	tplName.Prompt = "Name: "
+
+	tplBody := textarea.New()
+	tplBody.Placeholder = "Template reply text..."
+	tplBody.ShowLineNumbers = false
+	tplBody.Prompt = ""
+	tplBody.SetHeight(6)
+	tplBody.SetWidth(52)
+
+	modelID := textinput.New()
+	modelID.Placeholder = "Model ID (e.g. team/gpt-4o)"
+	modelID.Prompt = "ID:   "
+
+	modelDesc := textinput.New()
+	modelDesc.Placeholder = "Description"
+	modelDesc.Prompt = "Desc: "
+
+	vp := viewport.New(60, 12)
+
+	label := opts.ServerLabel
+	if label == "" && opts.Client != nil {
+		label = opts.Client.BaseURL()
+	}
+
+	return &Model{
+		ctx:            context.Background(),
+		client:         opts.Client,
+		serverLabel:    label,
+		disableSSE:     opts.DisableSSE,
+		theme:          newTheme(),
+		width:          100,
+		height:         30,
+		settings:       client.Settings{StreamMode: openai.ModeWordChunk},
+		filterInput:    filterIn,
+		viewport:       vp,
+		composer:       comp,
+		drafts:         map[string]string{},
+		locked:         map[string]string{},
+		tplNameInput:   tplName,
+		tplBodyInput:   tplBody,
+		modelIDInput:   modelID,
+		modelDescInput: modelDesc,
+	}
+}
+
+// ---------------------------------------------------------------- messages
+
+type metaLoadedMsg struct {
+	meta *client.Meta
+	err  error
+}
+
+type requestsLoadedMsg struct {
+	done  bool
+	items []client.RequestItem
+	err   error
+}
+
+type detailLoadedMsg struct {
+	id     string
+	detail *client.RequestDetail
+	err    error
+}
+
+type templatesLoadedMsg struct {
+	items []client.Template
+	err   error
+}
+
+type settingsLoadedMsg struct {
+	settings *client.Settings
+	models   []client.ModelEntry
+	err      error
+}
+
+type deltaDoneMsg struct {
+	requestID string
+	err       error
+}
+
+type actionDoneMsg struct {
+	toast           string
+	err             error
+	refresh         bool
+	reloadTemplates bool
+	clearID         string
+}
+
+type templateSavedMsg struct {
+	name string
+	err  error
+}
+
+type settingsSavedMsg struct {
+	settings *client.Settings
+	err      error
+}
+
+type modelSavedMsg struct {
+	err error
+}
+
+type sseStartedMsg struct {
+	events <-chan client.Event
+	errc   <-chan error
+	cancel context.CancelFunc
+}
+
+type sseEventMsg struct {
+	ev client.Event
+}
+
+type sseClosedMsg struct {
+	err error
+}
+
+type sseReconnectMsg struct{}
+
+type clearToastMsg struct {
+	seq int
+}
+
+// ---------------------------------------------------------------- Init
+
+// Init loads initial server data and starts the live event stream.
+func (m *Model) Init() tea.Cmd {
+	cmds := []tea.Cmd{
+		m.loadMeta(),
+		m.loadRequests(false),
+		m.loadTemplates(),
+		m.loadSettings(),
+	}
+	if !m.disableSSE {
+		cmds = append(cmds, m.startSSE())
+	}
+	return tea.Batch(cmds...)
+}
+
+func opContext(base context.Context) (context.Context, context.CancelFunc) {
+	if base == nil {
+		base = context.Background()
+	}
+	return context.WithTimeout(base, 10*time.Second)
+}
+
+func (m *Model) loadMeta() tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		meta, err := c.Meta(ctx)
+		return metaLoadedMsg{meta: meta, err: err}
+	}
+}
+
+func (m *Model) loadRequests(done bool) tea.Cmd {
+	c, base := m.client, m.ctx
+	search := m.pendingFilter
+	if done {
+		search = m.historyFilter
+	}
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		items, err := c.ListRequests(ctx, done, search, 200)
+		return requestsLoadedMsg{done: done, items: items, err: err}
+	}
+}
+
+func (m *Model) loadDetail(id string) tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		d, err := c.GetRequest(ctx, id)
+		return detailLoadedMsg{id: id, detail: d, err: err}
+	}
+}
+
+func (m *Model) loadTemplates() tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		items, err := c.ListTemplates(ctx)
+		return templatesLoadedMsg{items: items, err: err}
+	}
+}
+
+func (m *Model) loadSettings() tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		s, err := c.GetSettings(ctx)
+		if err != nil {
+			return settingsLoadedMsg{err: err}
+		}
+		models, err := c.ListModels(ctx)
+		return settingsLoadedMsg{settings: s, models: models, err: err}
+	}
+}
+
+func (m *Model) startSSE() tea.Cmd {
+	c := m.client
+	base := m.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithCancel(base)
+		events, errc := c.Subscribe(ctx)
+		return sseStartedMsg{events: events, errc: errc, cancel: cancel}
+	}
+}
+
+func (m *Model) waitSSE() tea.Cmd {
+	events, errc := m.sseEvents, m.sseErrc
+	if events == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ev, ok := <-events
+		if ok {
+			return sseEventMsg{ev: ev}
+		}
+		var err error
+		if errc != nil {
+			err = <-errc
+		}
+		return sseClosedMsg{err: err}
+	}
+}
+
+func (m *Model) setToast(msg string, isErr bool) tea.Cmd {
+	m.toast = msg
+	m.toastIsErr = isErr
+	m.toastSeq++
+	seq := m.toastSeq
+	return tea.Tick(4*time.Second, func(time.Time) tea.Msg {
+		return clearToastMsg{seq: seq}
+	})
+}
+
+// ---------------------------------------------------------------- Update
+
+// Update handles Bubble Tea messages.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.resize()
+		return m, nil
+
+	case clearToastMsg:
+		if msg.seq == m.toastSeq {
+			m.toast = ""
+		}
+		return m, nil
+
+	case metaLoadedMsg:
+		if msg.err != nil {
+			m.connected = false
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		m.meta = msg.meta
+		m.connected = true
+		m.settings = msg.meta.Settings
+		m.models = msg.meta.Models
+		return m, nil
+
+	case requestsLoadedMsg:
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		if msg.done {
+			m.history = msg.items
+			m.historyIdx = clampIdx(m.historyIdx, len(m.history))
+			if m.activeTab == tabHistory {
+				return m, m.ensureSelectedDetail()
+			}
+			return m, nil
+		}
+		m.pending = msg.items
+		m.pendingIdx = clampIdx(m.pendingIdx, len(m.pending))
+		if m.activeTab == tabQueue {
+			return m, m.ensureSelectedDetail()
+		}
+		return m, nil
+
+	case detailLoadedMsg:
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		// Ignore stale responses after selection moved on.
+		if sel := m.selectedItem(); sel == nil || sel.ID != msg.id {
+			return m, nil
+		}
+		m.detail = msg.detail
+		m.detailID = msg.id
+		if m.locked[msg.id] == "" && msg.detail.Emitted != "" {
+			m.locked[msg.id] = msg.detail.Emitted
+		}
+		m.syncComposerToSelected()
+		m.refreshViewport()
+		return m, nil
+
+	case templatesLoadedMsg:
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		m.templates = msg.items
+		m.tplIdx = clampIdx(m.tplIdx, len(m.templates))
+		m.tplPickIdx = clampIdx(m.tplPickIdx, len(m.templates))
+		return m, nil
+
+	case settingsLoadedMsg:
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		if msg.settings != nil {
+			m.settings = *msg.settings
+		}
+		if msg.models != nil {
+			m.models = msg.models
+			m.settingsIdx = clampIdx(m.settingsIdx, len(m.models))
+		}
+		return m, nil
+
+	case deltaDoneMsg:
+		m.deltaInFlight = false
+		if msg.err != nil {
+			// Drop queued deltas and pending submit for a failed request so we
+			// don't keep firing against a request that already left pending.
+			m.dropQueuedFor(msg.requestID)
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		if len(m.deltaQueue) > 0 {
+			return m, m.flushDeltaQueue()
+		}
+		if m.pendingSubmit != nil {
+			sub := m.pendingSubmit
+			m.pendingSubmit = nil
+			return m, m.sendAnswer(sub.requestID, sub.text)
+		}
+		return m, nil
+
+	case actionDoneMsg:
+		m.submitting = false
+		var cmds []tea.Cmd
+		if msg.err != nil {
+			cmds = append(cmds, m.setToast(msg.err.Error(), true))
+		} else {
+			if msg.clearID != "" {
+				delete(m.drafts, msg.clearID)
+				delete(m.locked, msg.clearID)
+				if sel := m.selectedItem(); sel != nil && sel.ID == msg.clearID {
+					m.composer.SetValue("")
+				}
+			}
+			if msg.toast != "" {
+				cmds = append(cmds, m.setToast(msg.toast, false))
+			}
+		}
+		if msg.refresh {
+			cmds = append(cmds, m.loadMeta(), m.loadRequests(false), m.loadRequests(true))
+		}
+		if msg.reloadTemplates {
+			cmds = append(cmds, m.loadTemplates())
+		}
+		return m, tea.Batch(cmds...)
+
+	case templateSavedMsg:
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		m.tplEditing = false
+		return m, tea.Batch(m.loadTemplates(), m.setToast("Saved template "+msg.name, false))
+
+	case settingsSavedMsg:
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		if msg.settings != nil {
+			m.settings = *msg.settings
+		}
+		return m, m.setToast("Settings updated", false)
+
+	case modelSavedMsg:
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		m.modelEditing = false
+		return m, tea.Batch(m.loadSettings(), m.loadMeta(), m.setToast("Model saved", false))
+
+	case sseStartedMsg:
+		if m.sseCancel != nil {
+			m.sseCancel()
+		}
+		m.sseEvents, m.sseErrc, m.sseCancel = msg.events, msg.errc, msg.cancel
+		m.connected = true
+		return m, m.waitSSE()
+
+	case sseEventMsg:
+		cmds := []tea.Cmd{m.waitSSE()}
+		switch msg.ev.Type {
+		case "hello":
+			m.connected = true
+		case "request.created", "request.updated":
+			cmds = append(cmds, m.loadMeta(), m.loadRequests(false))
+			if m.activeTab == tabHistory {
+				cmds = append(cmds, m.loadRequests(true))
+			}
+			if m.detailID != "" && msg.ev.ID == m.detailID {
+				cmds = append(cmds, m.loadDetail(m.detailID))
+			}
+		case "templates.updated":
+			cmds = append(cmds, m.loadTemplates())
+		case "settings.updated", "models.updated":
+			cmds = append(cmds, m.loadSettings(), m.loadMeta())
+		}
+		return m, tea.Batch(cmds...)
+
+	case sseClosedMsg:
+		m.connected = false
+		m.sseEvents = nil
+		m.sseErrc = nil
+		if m.disableSSE {
+			return m, nil
+		}
+		return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg { return sseReconnectMsg{} })
+
+	case sseReconnectMsg:
+		if m.disableSSE || m.sseEvents != nil {
+			return m, nil
+		}
+		return m, m.startSSE()
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+
+	return m, nil
+}
+
+func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Type == tea.KeyCtrlC {
+		if m.sseCancel != nil {
+			m.sseCancel()
+		}
+		return m, tea.Quit
+	}
+
+	if m.showHelp {
+		if msg.String() == "?" || msg.Type == tea.KeyEsc || msg.String() == "q" {
+			m.showHelp = false
+		}
+		return m, nil
+	}
+
+	if m.tplPicking {
+		return m.handleTemplatePickerKey(msg)
+	}
+	if m.tplEditing {
+		return m.handleTemplateEditorKey(msg)
+	}
+	if m.modelEditing {
+		return m.handleModelEditorKey(msg)
+	}
+	if m.filtering {
+		return m.handleFilterKey(msg)
+	}
+	if m.composing && m.activeTab == tabQueue {
+		return m.handleComposerKey(msg)
+	}
+
+	switch msg.String() {
+	case "q":
+		if m.sseCancel != nil {
+			m.sseCancel()
+		}
+		return m, tea.Quit
+	case "?":
+		m.showHelp = true
+		return m, nil
+	case "1":
+		return m, m.switchTab(tabQueue)
+	case "2":
+		return m, m.switchTab(tabHistory)
+	case "3":
+		return m, m.switchTab(tabTemplates)
+	case "4":
+		return m, m.switchTab(tabSettings)
+	}
+
+	switch m.activeTab {
+	case tabQueue:
+		return m.handleQueueKey(msg)
+	case tabHistory:
+		return m.handleHistoryKey(msg)
+	case tabTemplates:
+		return m.handleTemplatesKey(msg)
+	case tabSettings:
+		return m.handleSettingsKey(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) switchTab(tab int) tea.Cmd {
+	if m.activeTab == tab {
+		return nil
+	}
+	m.activeTab = tab
+	m.composing = false
+	m.composer.Blur()
+	m.detail = nil
+	m.detailID = ""
+	m.refreshViewport()
+	switch tab {
+	case tabQueue:
+		return tea.Batch(m.loadRequests(false), m.ensureSelectedDetail())
+	case tabHistory:
+		return tea.Batch(m.loadRequests(true), m.ensureSelectedDetail())
+	case tabTemplates:
+		return m.loadTemplates()
+	case tabSettings:
+		return m.loadSettings()
+	}
+	return nil
+}
+
+func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "j", "down":
+		if len(m.pending) > 0 && m.pendingIdx < len(m.pending)-1 {
+			m.pendingIdx++
+			return m, m.ensureSelectedDetail()
+		}
+	case "k", "up":
+		if m.pendingIdx > 0 {
+			m.pendingIdx--
+			return m, m.ensureSelectedDetail()
+		}
+	case "enter", "i":
+		sel := m.selectedItem()
+		if sel == nil {
+			return m, nil
+		}
+		m.composing = true
+		m.composer.Focus()
+		m.syncComposerToSelected()
+		return m, tea.Batch(m.claimCmd(sel.ID), textarea.Blink)
+	case "T":
+		if m.selectedItem() == nil {
+			return m, nil
+		}
+		if len(m.templates) == 0 {
+			return m, m.setToast("No templates yet (press 3 to create one)", true)
+		}
+		m.tplPicking = true
+		m.tplPickIdx = clampIdx(m.tplPickIdx, len(m.templates))
+	case "r":
+		m.showRaw = !m.showRaw
+		m.refreshViewport()
+	case "c":
+		if sel := m.selectedItem(); sel != nil {
+			return m, m.claimCmd(sel.ID)
+		}
+	case "d":
+		if sel := m.selectedItem(); sel != nil {
+			return m, m.discardCmd(sel.ID)
+		}
+	case "x":
+		if sel := m.selectedItem(); sel != nil {
+			return m, m.timeoutCmd(sel.ID)
+		}
+	case "/":
+		m.filtering = true
+		m.filterInput.SetValue(m.pendingFilter)
+		m.filterInput.Focus()
+		return m, textinput.Blink
+	case "esc":
+		if m.pendingFilter != "" {
+			m.pendingFilter = ""
+			return m, m.loadRequests(false)
+		}
+	case "J", "pgdown":
+		m.viewport.LineDown(3)
+	case "K", "pgup":
+		m.viewport.LineUp(3)
+	}
+	return m, nil
+}
+
+func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "j", "down":
+		if len(m.history) > 0 && m.historyIdx < len(m.history)-1 {
+			m.historyIdx++
+			return m, m.ensureSelectedDetail()
+		}
+	case "k", "up":
+		if m.historyIdx > 0 {
+			m.historyIdx--
+			return m, m.ensureSelectedDetail()
+		}
+	case "r":
+		m.showRaw = !m.showRaw
+		m.refreshViewport()
+	case "R":
+		if sel := m.selectedItem(); sel != nil {
+			return m, m.requeueCmd(sel.ID)
+		}
+	case "/":
+		m.filtering = true
+		m.filterInput.SetValue(m.historyFilter)
+		m.filterInput.Focus()
+		return m, textinput.Blink
+	case "esc":
+		if m.historyFilter != "" {
+			m.historyFilter = ""
+			return m, m.loadRequests(true)
+		}
+	case "J", "pgdown":
+		m.viewport.LineDown(3)
+	case "K", "pgup":
+		m.viewport.LineUp(3)
+	}
+	return m, nil
+}
+
+func (m *Model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.filtering = false
+		m.filterInput.Blur()
+		if m.activeTab == tabQueue {
+			m.pendingFilter = ""
+			return m, m.loadRequests(false)
+		}
+		m.historyFilter = ""
+		return m, m.loadRequests(true)
+	case tea.KeyEnter:
+		m.filtering = false
+		m.filterInput.Blur()
+		val := strings.TrimSpace(m.filterInput.Value())
+		if m.activeTab == tabQueue {
+			m.pendingFilter = val
+			return m, m.loadRequests(false)
+		}
+		m.historyFilter = val
+		return m, m.loadRequests(true)
+	}
+	var cmd tea.Cmd
+	m.filterInput, cmd = m.filterInput.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleComposerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Type == tea.KeyEsc {
+		if sel := m.selectedItem(); sel != nil {
+			m.drafts[sel.ID] = m.composer.Value()
+		}
+		m.composing = false
+		m.composer.Blur()
+		return m, nil
+	}
+	if msg.Type == tea.KeyCtrlS || (msg.Type == tea.KeyEnter && msg.Alt) {
+		return m, m.submitComposer()
+	}
+	if msg.Type == tea.KeyCtrlT {
+		if len(m.templates) == 0 {
+			return m, m.setToast("No templates yet (press 3 to create one)", true)
+		}
+		m.tplPicking = true
+		m.tplPickIdx = clampIdx(m.tplPickIdx, len(m.templates))
+		return m, nil
+	}
+
+	var cmd tea.Cmd
+	m.composer, cmd = m.composer.Update(msg)
+
+	sel := m.selectedItem()
+	if sel == nil {
+		return m, cmd
+	}
+	val := m.composer.Value()
+	if m.isLiveWordChunk(sel) {
+		deltas, tail := LockWords(val)
+		if len(deltas) > 0 {
+			m.composer.SetValue(tail)
+			m.composer.CursorEnd()
+			for _, d := range deltas {
+				m.locked[sel.ID] += d
+				m.deltaQueue = append(m.deltaQueue, deltaWork{requestID: sel.ID, text: d})
+			}
+			m.drafts[sel.ID] = tail
+			return m, tea.Batch(cmd, m.flushDeltaQueue())
+		}
+	}
+	m.drafts[sel.ID] = val
+	return m, cmd
+}
+
+func (m *Model) handleTemplatePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.tplPicking = false
+	case "j", "down":
+		if m.tplPickIdx < len(m.templates)-1 {
+			m.tplPickIdx++
+		}
+	case "k", "up":
+		if m.tplPickIdx > 0 {
+			m.tplPickIdx--
+		}
+	case "enter":
+		m.tplPicking = false
+		if len(m.templates) == 0 {
+			return m, nil
+		}
+		tpl := m.templates[m.tplPickIdx]
+		sel := m.selectedItem()
+		if sel == nil {
+			return m, nil
+		}
+		cur := m.drafts[sel.ID]
+		if m.composing {
+			cur = m.composer.Value()
+		}
+		next := cur
+		if next != "" && !strings.HasSuffix(next, "\n") {
+			next += "\n"
+		}
+		next += tpl.Body
+		var cmds []tea.Cmd
+		if m.isLiveWordChunk(sel) {
+			deltas, tail := LockWords(next)
+			for _, d := range deltas {
+				m.locked[sel.ID] += d
+				m.deltaQueue = append(m.deltaQueue, deltaWork{requestID: sel.ID, text: d})
+			}
+			next = tail
+			if len(deltas) > 0 {
+				cmds = append(cmds, m.flushDeltaQueue())
+			}
+		}
+		m.drafts[sel.ID] = next
+		m.composing = true
+		m.composer.Focus()
+		m.composer.SetValue(next)
+		m.composer.CursorEnd()
+		cmds = append(cmds, textarea.Blink)
+		return m, tea.Batch(cmds...)
+	}
+	return m, nil
+}
+
+func (m *Model) handleTemplatesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "j", "down":
+		if m.tplIdx < len(m.templates)-1 {
+			m.tplIdx++
+		}
+	case "k", "up":
+		if m.tplIdx > 0 {
+			m.tplIdx--
+		}
+	case "n":
+		m.tplEditing = true
+		m.tplFocusBody = false
+		m.tplNameInput.SetValue("")
+		m.tplBodyInput.SetValue("")
+		m.tplNameInput.Focus()
+		m.tplBodyInput.Blur()
+		return m, textinput.Blink
+	case "e", "enter":
+		if len(m.templates) == 0 {
+			return m, nil
+		}
+		t := m.templates[m.tplIdx]
+		m.tplEditing = true
+		m.tplFocusBody = true
+		m.tplNameInput.SetValue(t.Name)
+		m.tplBodyInput.SetValue(t.Body)
+		m.tplNameInput.Blur()
+		m.tplBodyInput.Focus()
+		return m, textarea.Blink
+	case "d":
+		if len(m.templates) == 0 {
+			return m, nil
+		}
+		name := m.templates[m.tplIdx].Name
+		c, base := m.client, m.ctx
+		return m, func() tea.Msg {
+			ctx, cancel := opContext(base)
+			defer cancel()
+			err := c.DeleteTemplate(ctx, name)
+			return actionDoneMsg{toast: "Deleted template " + name, err: err, reloadTemplates: err == nil}
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) handleTemplateEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.tplEditing = false
+		return m, nil
+	case tea.KeyTab:
+		m.tplFocusBody = !m.tplFocusBody
+		if m.tplFocusBody {
+			m.tplNameInput.Blur()
+			m.tplBodyInput.Focus()
+			return m, textarea.Blink
+		}
+		m.tplBodyInput.Blur()
+		m.tplNameInput.Focus()
+		return m, textinput.Blink
+	case tea.KeyCtrlS:
+		name := strings.TrimSpace(m.tplNameInput.Value())
+		body := m.tplBodyInput.Value()
+		if name == "" {
+			return m, m.setToast("Template name is required", true)
+		}
+		c, base := m.client, m.ctx
+		return m, func() tea.Msg {
+			ctx, cancel := opContext(base)
+			defer cancel()
+			return templateSavedMsg{name: name, err: c.SaveTemplate(ctx, name, body)}
+		}
+	}
+	var cmd tea.Cmd
+	if m.tplFocusBody {
+		m.tplBodyInput, cmd = m.tplBodyInput.Update(msg)
+	} else {
+		m.tplNameInput, cmd = m.tplNameInput.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "m", " ", "enter":
+		next := m.settings
+		if next.StreamMode == openai.ModeWordChunk {
+			next.StreamMode = openai.ModeOnce
+		} else {
+			next.StreamMode = openai.ModeWordChunk
+		}
+		return m, m.saveSettingsCmd(next)
+	case "+", "=":
+		next := m.settings
+		next.ChunkDelayMS = min(10000, next.ChunkDelayMS+25)
+		return m, m.saveSettingsCmd(next)
+	case "-", "_":
+		next := m.settings
+		next.ChunkDelayMS = max(0, next.ChunkDelayMS-25)
+		return m, m.saveSettingsCmd(next)
+	case "j", "down":
+		if m.settingsIdx < len(m.models)-1 {
+			m.settingsIdx++
+		}
+	case "k", "up":
+		if m.settingsIdx > 0 {
+			m.settingsIdx--
+		}
+	case "n":
+		m.modelEditing = true
+		m.modelAdding = true
+		m.modelFocusDesc = false
+		m.modelIDInput.SetValue("")
+		m.modelDescInput.SetValue("")
+		m.modelIDInput.Focus()
+		m.modelDescInput.Blur()
+		return m, textinput.Blink
+	case "e":
+		if len(m.models) == 0 {
+			return m, nil
+		}
+		entry := m.models[m.settingsIdx]
+		m.modelEditing = true
+		m.modelAdding = false
+		m.modelFocusDesc = true
+		m.modelIDInput.SetValue(entry.ID)
+		m.modelDescInput.SetValue(entry.Description)
+		m.modelIDInput.Blur()
+		m.modelDescInput.Focus()
+		return m, textinput.Blink
+	case "d":
+		if len(m.models) == 0 {
+			return m, nil
+		}
+		id := m.models[m.settingsIdx].ID
+		c, base := m.client, m.ctx
+		return m, func() tea.Msg {
+			ctx, cancel := opContext(base)
+			defer cancel()
+			err := c.DeleteModel(ctx, id)
+			if err != nil {
+				if apiErr, ok := err.(*client.Error); ok && apiErr.Status == 404 {
+					err = fmt.Errorf("cannot delete %s (defined in models.json)", id)
+				}
+			}
+			return modelSavedMsg{err: err}
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) handleModelEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.modelEditing = false
+		return m, nil
+	case tea.KeyTab:
+		if m.modelAdding {
+			m.modelFocusDesc = !m.modelFocusDesc
+			if m.modelFocusDesc {
+				m.modelIDInput.Blur()
+				m.modelDescInput.Focus()
+				return m, textarea.Blink
+			}
+			m.modelDescInput.Blur()
+			m.modelIDInput.Focus()
+			return m, textinput.Blink
+		}
+	case tea.KeyCtrlS, tea.KeyEnter:
+		if msg.Type == tea.KeyEnter && m.modelAdding && !m.modelFocusDesc {
+			m.modelFocusDesc = true
+			m.modelIDInput.Blur()
+			m.modelDescInput.Focus()
+			return m, textinput.Blink
+		}
+		id := strings.TrimSpace(m.modelIDInput.Value())
+		desc := strings.TrimSpace(m.modelDescInput.Value())
+		if id == "" {
+			return m, m.setToast("Model ID is required", true)
+		}
+		c, base := m.client, m.ctx
+		return m, func() tea.Msg {
+			ctx, cancel := opContext(base)
+			defer cancel()
+			return modelSavedMsg{err: c.SaveModel(ctx, id, desc, nil)}
+		}
+	}
+	var cmd tea.Cmd
+	if m.modelFocusDesc || !m.modelAdding {
+		m.modelDescInput, cmd = m.modelDescInput.Update(msg)
+	} else {
+		m.modelIDInput, cmd = m.modelIDInput.Update(msg)
+	}
+	return m, cmd
+}
+
+// ---------------------------------------------------------------- actions & sync
+
+func (m *Model) isLiveWordChunk(item *client.RequestItem) bool {
+	return item != nil && item.Stream && item.StreamMode == openai.ModeWordChunk
+}
+
+func (m *Model) selectedItem() *client.RequestItem {
+	if m.activeTab == tabHistory {
+		if m.historyIdx >= 0 && m.historyIdx < len(m.history) {
+			return &m.history[m.historyIdx]
+		}
+		return nil
+	}
+	if m.activeTab == tabQueue {
+		if m.pendingIdx >= 0 && m.pendingIdx < len(m.pending) {
+			return &m.pending[m.pendingIdx]
+		}
+	}
+	return nil
+}
+
+func (m *Model) ensureSelectedDetail() tea.Cmd {
+	sel := m.selectedItem()
+	if sel == nil {
+		m.detail = nil
+		m.detailID = ""
+		m.refreshViewport()
+		return nil
+	}
+	if m.detailID == sel.ID && m.detail != nil {
+		return nil
+	}
+	m.syncComposerToSelected()
+	return m.loadDetail(sel.ID)
+}
+
+func (m *Model) syncComposerToSelected() {
+	sel := m.selectedItem()
+	if sel == nil {
+		m.composer.SetValue("")
+		return
+	}
+	draft := m.drafts[sel.ID]
+	if m.composer.Value() != draft {
+		m.composer.SetValue(draft)
+		m.composer.CursorEnd()
+	}
+}
+
+func (m *Model) flushDeltaQueue() tea.Cmd {
+	if m.deltaInFlight || len(m.deltaQueue) == 0 {
+		return nil
+	}
+	work := m.deltaQueue[0]
+	m.deltaQueue = m.deltaQueue[1:]
+	m.deltaInFlight = true
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		return deltaDoneMsg{requestID: work.requestID, err: c.Delta(ctx, work.requestID, work.text)}
+	}
+}
+
+func (m *Model) dropQueuedFor(requestID string) {
+	kept := m.deltaQueue[:0]
+	for _, w := range m.deltaQueue {
+		if w.requestID != requestID {
+			kept = append(kept, w)
+		}
+	}
+	m.deltaQueue = kept
+	if m.pendingSubmit != nil && m.pendingSubmit.requestID == requestID {
+		m.pendingSubmit = nil
+		m.submitting = false
+	}
+}
+
+func (m *Model) submitComposer() tea.Cmd {
+	sel := m.selectedItem()
+	if sel == nil || m.submitting {
+		return nil
+	}
+	tail := m.composer.Value()
+	text := tail
+	if m.isLiveWordChunk(sel) {
+		text = m.locked[sel.ID] + FinishTail(tail)
+	}
+	m.submitting = true
+	m.composing = false
+	m.composer.Blur()
+
+	if m.isLiveWordChunk(sel) && (m.deltaInFlight || len(m.deltaQueue) > 0) {
+		m.pendingSubmit = &submitWork{requestID: sel.ID, text: text}
+		return nil
+	}
+	return m.sendAnswer(sel.ID, text)
+}
+
+func (m *Model) sendAnswer(id, text string) tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		err := c.Answer(ctx, id, client.AnswerInput{Text: text})
+		return actionDoneMsg{toast: fmt.Sprintf("Answered %s", shortID(id)), err: err, refresh: true, clearID: id}
+	}
+}
+
+func (m *Model) claimCmd(id string) tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		err := c.Claim(ctx, id)
+		return actionDoneMsg{err: err, refresh: err == nil}
+	}
+}
+
+func (m *Model) discardCmd(id string) tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		err := c.Discard(ctx, id)
+		return actionDoneMsg{toast: fmt.Sprintf("Discarded %s", shortID(id)), err: err, refresh: true, clearID: id}
+	}
+}
+
+func (m *Model) timeoutCmd(id string) tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		err := c.Timeout(ctx, id)
+		return actionDoneMsg{toast: fmt.Sprintf("Timed out %s", shortID(id)), err: err, refresh: true, clearID: id}
+	}
+}
+
+func (m *Model) requeueCmd(id string) tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		err := c.Requeue(ctx, id)
+		return actionDoneMsg{toast: fmt.Sprintf("Returned %s to queue", shortID(id)), err: err, refresh: true}
+	}
+}
+
+func (m *Model) saveSettingsCmd(s client.Settings) tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		saved, err := c.PutSettings(ctx, s)
+		return settingsSavedMsg{settings: saved, err: err}
+	}
+}
+
+func clampIdx(idx, length int) int {
+	if length <= 0 {
+		return 0
+	}
+	if idx < 0 {
+		return 0
+	}
+	if idx >= length {
+		return length - 1
+	}
+	return idx
+}
+
+func shortID(id string) string {
+	if len(id) > 10 {
+		return id[:10]
+	}
+	return id
+}
