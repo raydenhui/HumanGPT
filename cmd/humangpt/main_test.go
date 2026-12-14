@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/raydenhui/HumanGPT/internal/config"
+	"github.com/raydenhui/HumanGPT/internal/tui"
 )
 
 func TestVersionAndHelp(t *testing.T) {
@@ -19,7 +20,11 @@ func TestVersionAndHelp(t *testing.T) {
 		t.Fatalf("%q", out.String())
 	}
 	out.Reset()
-	if run([]string{"help"}, &out, &errb) != 0 || !strings.Contains(out.String(), "humangpt serve") {
+	if run([]string{"--version"}, &out, &errb) != 0 || !strings.Contains(out.String(), "humangpt dev") {
+		t.Fatalf("--version: %q", out.String())
+	}
+	out.Reset()
+	if run([]string{"help"}, &out, &errb) != 0 || !strings.Contains(out.String(), "humangpt attach") {
 		t.Fatalf("%q", out.String())
 	}
 	if run([]string{"nope"}, &out, &errb) != 2 || !strings.Contains(errb.String(), "unknown command") {
@@ -49,6 +54,89 @@ func TestFlagsOverrideConfig(t *testing.T) {
 	}
 	if cfg.Host != "0.0.0.0" || cfg.Port != 9999 || cfg.DBPath != "/tmp/x.db" || cfg.ModelsConfig != "m.json" {
 		t.Fatalf("%+v", cfg)
+	}
+}
+
+func TestDefaultRunsServerAndTUI(t *testing.T) {
+	orig := tuiRunner
+	t.Cleanup(func() { tuiRunner = orig })
+
+	for _, args := range [][]string{nil, {"tui"}} {
+		var gotLabel string
+		var gotVersion string
+		tuiRunner = func(ctx context.Context, opts tui.Options) error {
+			gotLabel = opts.ServerLabel
+			meta, err := opts.Client.Meta(ctx)
+			if err != nil {
+				return err
+			}
+			gotVersion = meta.Version
+			return nil
+		}
+
+		db := filepath.Join(t.TempDir(), "tui.db")
+		fullArgs := append(args, "--port", "0", "--db", db, "--env-file", filepath.Join(t.TempDir(), "none"))
+		var out, errb bytes.Buffer
+		if code := run(fullArgs, &out, &errb); code != 0 {
+			t.Fatalf("args=%v code=%d err=%s", args, code, errb.String())
+		}
+		if gotLabel == "" || gotVersion != version {
+			t.Fatalf("label=%q version=%q", gotLabel, gotVersion)
+		}
+	}
+}
+
+func TestAttachValidatesConnectionAndToken(t *testing.T) {
+	orig := tuiRunner
+	t.Cleanup(func() { tuiRunner = orig })
+
+	cfg, _ := config.Load("", func(string) (string, bool) { return "", false })
+	cfg.Port = 0
+	cfg.DBPath = filepath.Join(t.TempDir(), "attach.db")
+	cfg.OperatorToken = "secret"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- runServer(ctx, cfg, io.Discard, ready) }()
+	addr := <-ready
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	called := false
+	var gotOp string
+	tuiRunner = func(_ context.Context, opts tui.Options) error {
+		called = true
+		gotOp = opts.Client.Operator()
+		return nil
+	}
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"attach", "http://" + addr, "--token", "wrong"}, &out, &errb); code != 1 {
+		t.Fatalf("wrong token code=%d", code)
+	}
+	if called || !strings.Contains(errb.String(), "operator token") {
+		t.Fatalf("called=%v err=%q", called, errb.String())
+	}
+
+	errb.Reset()
+	if code := run([]string{"attach", addr, "--token", "secret", "--operator", "bob"}, &out, &errb); code != 0 {
+		t.Fatalf("valid attach code=%d err=%s", code, errb.String())
+	}
+	if !called || gotOp != "bob" {
+		t.Fatalf("called=%v op=%q", called, gotOp)
+	}
+}
+
+func TestAttachUnreachableReturnsOne(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"attach", "http://127.0.0.1:1"}, &out, &errb); code != 1 {
+		t.Fatalf("code=%d", code)
+	}
+	if !strings.Contains(errb.String(), "humangpt attach") {
+		t.Fatalf("err=%q", errb.String())
 	}
 }
 

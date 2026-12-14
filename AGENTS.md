@@ -158,6 +158,7 @@ Keep `README.md` short: what it is, install, quick start, and links. Details liv
   errors.
 - [docs/operator-ui.md](docs/operator-ui.md) owns the UI pages and the claim and answer rules.
 - [docs/operator-api.md](docs/operator-api.md) owns the Go server's `/api/*` operator API.
+- [docs/tui.md](docs/tui.md) owns the Go Bubble Tea TUI, keybindings, and `humangpt attach`.
 - [docs/architecture.md](docs/architecture.md) owns the layout, data model, restart behaviour,
   and the guide to adding an endpoint.
 - [docs/configuration.md](docs/configuration.md) owns env vars and the security note.

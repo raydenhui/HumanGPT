@@ -1,6 +1,8 @@
 // Command humangpt is a human-in-the-loop, OpenAI-compatible mock API.
 //
+//	humangpt                    run the API server and TUI together
 //	humangpt serve              run the API server (headless)
+//	humangpt attach <url>       attach the TUI to a running server
 //	humangpt version            print the version
 package main
 
@@ -14,35 +16,50 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/raydenhui/HumanGPT/internal/client"
 	"github.com/raydenhui/HumanGPT/internal/config"
 	"github.com/raydenhui/HumanGPT/internal/server"
 	"github.com/raydenhui/HumanGPT/internal/store"
+	"github.com/raydenhui/HumanGPT/internal/tui"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
+
+// tuiRunner launches the TUI; replaced in CLI tests without a terminal.
+var tuiRunner = tui.Run
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	cmd := "serve"
+	if len(args) > 0 {
+		switch args[0] {
+		case "version", "--version":
+			fmt.Fprintln(stdout, "humangpt", version)
+			return 0
+		case "help", "-h", "--help":
+			usage(stdout)
+			return 0
+		}
+	}
+
+	cmd := "tui"
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
 		cmd, args = args[0], args[1:]
 	}
 	switch cmd {
+	case "tui":
+		return runTUI(args, stderr)
 	case "serve":
 		return serve(args, stdout, stderr)
-	case "version", "--version":
-		fmt.Fprintln(stdout, "humangpt", version)
-		return 0
-	case "help", "-h", "--help":
-		usage(stdout)
-		return 0
+	case "attach":
+		return attach(args, stderr)
 	default:
 		fmt.Fprintf(stderr, "humangpt: unknown command %q\n\n", cmd)
 		usage(stderr)
@@ -54,10 +71,12 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `HumanGPT: an OpenAI-compatible mock API answered by a human.
 
 Usage:
-  humangpt serve [flags]    run the API server without a UI
-  humangpt version          print the version
+  humangpt [flags]                  run the API server and TUI together
+  humangpt serve [flags]            run the headless API server (for Docker or CI)
+  humangpt attach [url] [flags]     attach the TUI to a running server
+  humangpt version                  print the version
 
-Run "humangpt serve -h" for the flags.
+Run "humangpt serve -h" or "humangpt attach -h" for command flags.
 `)
 }
 
@@ -95,6 +114,67 @@ func (f *serverFlags) load() (*config.Config, error) {
 	return cfg, cfg.Validate()
 }
 
+func runTUI(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("humangpt", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var f serverFlags
+	var operator string
+	f.bind(fs)
+	fs.StringVar(&operator, "operator", "", "operator name shown on claims and answers")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := f.load()
+	if err != nil {
+		fmt.Fprintln(stderr, "humangpt:", err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srvCtx, cancelSrv := context.WithCancel(ctx)
+	defer cancelSrv()
+
+	ready := make(chan string, 1)
+	srvErr := make(chan error, 1)
+	go func() { srvErr <- runServer(srvCtx, cfg, io.Discard, ready) }()
+
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-srvErr:
+		if err != nil {
+			fmt.Fprintln(stderr, "humangpt:", err)
+		}
+		return 1
+	}
+
+	c := client.New("http://"+localAddr(addr), cfg.OperatorToken, operator)
+	tuiErr := tuiRunner(ctx, tui.Options{Client: c, ServerLabel: addr})
+
+	cancelSrv()
+	if err := <-srvErr; err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(stderr, "humangpt:", err)
+		return 1
+	}
+	if tuiErr != nil && !errors.Is(tuiErr, context.Canceled) {
+		fmt.Fprintln(stderr, "humangpt:", tuiErr)
+		return 1
+	}
+	return 0
+}
+
+func localAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if host == "0.0.0.0" || host == "::" || host == "" {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return addr
+}
+
 func serve(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -112,6 +192,47 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runServer(ctx, cfg, stdout, nil); err != nil {
+		fmt.Fprintln(stderr, "humangpt:", err)
+		return 1
+	}
+	return 0
+}
+
+func attach(args []string, stderr io.Writer) int {
+	var target string
+	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
+		target, args = args[0], args[1:]
+	}
+	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var token, operator string
+	fs.StringVar(&token, "token", os.Getenv("OPERATOR_TOKEN"), "operator token when the server requires OPERATOR_TOKEN")
+	fs.StringVar(&operator, "operator", os.Getenv("HUMANGPT_OPERATOR"), "operator name shown on claims and answers")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if target == "" && fs.NArg() > 0 {
+		target = fs.Arg(0)
+	}
+	if target == "" {
+		target = "http://127.0.0.1:8000"
+	}
+	if !strings.Contains(target, "://") {
+		target = "http://" + target
+	}
+
+	c := client.New(target, token, operator)
+	checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, err := c.Meta(checkCtx)
+	cancel()
+	if err != nil {
+		fmt.Fprintf(stderr, "humangpt attach %s: %v\n", target, err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := tuiRunner(ctx, tui.Options{Client: c, ServerLabel: target}); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "humangpt:", err)
 		return 1
 	}
