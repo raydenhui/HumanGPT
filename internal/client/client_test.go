@@ -303,3 +303,34 @@ func TestInjectError(t *testing.T) {
 		t.Fatalf("error body=%+v", decoded)
 	}
 }
+
+func TestResendRequestAndReloadRulesError(t *testing.T) {
+	e := newTestEnv(t, "")
+	ctx := context.Background()
+
+	if _, _, err := e.c.ReloadRules(ctx); err == nil {
+		t.Fatal("expected error when no rules file is configured")
+	}
+
+	errCh := make(chan int, 1)
+	go func() {
+		status, err := e.c.ResendRequest(ctx, "/v1/chat/completions",
+			json.RawMessage(`{"model":"human-gpt","messages":[{"role":"user","content":"resent"}]}`), "")
+		if err != nil {
+			errCh <- -1
+			return
+		}
+		errCh <- status
+	}()
+
+	item := e.waitPending(t)
+	if item.Snippet != "resent" {
+		t.Fatalf("snippet=%q, want resent", item.Snippet)
+	}
+	if err := e.c.Answer(ctx, item.ID, AnswerInput{Text: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-errCh; code != http.StatusOK {
+		t.Fatalf("resend status=%d, want 200", code)
+	}
+}

@@ -47,13 +47,19 @@ type Meta struct {
 	RequestTimeoutS int          `json:"request_timeout_s"`
 	OperatorCount   int          `json:"operators"`
 	AutoRules       int          `json:"auto_rules"`
+	RulesFile       string       `json:"rules_file,omitempty"`
+	RulesPaused     bool         `json:"rules_paused"`
 }
 
 // Settings are the operator-editable defaults.
 type Settings struct {
-	StreamMode   string `json:"stream_mode"`
-	ChunkDelayMS int    `json:"stream_chunk_delay_ms"`
-	APIKey       string `json:"api_key"`
+	StreamMode      string `json:"stream_mode"`
+	ChunkDelayMS    int    `json:"stream_chunk_delay_ms"`
+	APIKey          string `json:"api_key"`
+	RequestTimeoutS int    `json:"request_timeout_s"`
+	Theme           string `json:"theme"`
+	Bell            bool   `json:"bell"`
+	RulesPaused     bool   `json:"rules_paused"`
 }
 
 // ModelEntry is one entry from the model catalog.
@@ -381,6 +387,37 @@ func (c *Client) SaveModel(ctx context.Context, id, description string, pricing 
 // DeleteModel deletes a stored model entry.
 func (c *Client) DeleteModel(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/models/"+escapeModelID(id), nil, nil)
+}
+
+// ReloadRules reloads the active YAML rules file on the server.
+func (c *Client) ReloadRules(ctx context.Context) (int, int, error) {
+	var out struct {
+		Rules     int `json:"rules"`
+		AutoRules int `json:"auto_rules"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/rules/reload", nil, &out); err != nil {
+		return 0, 0, err
+	}
+	return out.Rules, out.AutoRules, nil
+}
+
+// ResendRequest fires a /v1 request body against this server (for history replay/resend).
+func (c *Client) ResendRequest(ctx context.Context, endpoint string, body json.RawMessage, apiKey string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(apiKey) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, nil
 }
 
 // Subscribe opens GET /api/events and emits events until ctx is canceled or

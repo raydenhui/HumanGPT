@@ -343,7 +343,20 @@ func TestSettingsTabAndModels(t *testing.T) {
 		t.Fatal("expected settings tab")
 	}
 
-	// Toggle stream mode and bump chunk delay.
+	// Cycle stream mode (word-chunk -> char-chunk -> once -> word-chunk) and bump chunk delay.
+	h.sendKey(keyChar("m"))
+	if h.m.settings.StreamMode != openai.ModeCharChunk {
+		t.Fatalf("mode=%s, want char-chunk", h.m.settings.StreamMode)
+	}
+	h.sendKey(keyChar("m"))
+	if h.m.settings.StreamMode != openai.ModeOnce {
+		t.Fatalf("mode=%s, want once", h.m.settings.StreamMode)
+	}
+	h.sendKey(keyChar("m"))
+	if h.m.settings.StreamMode != openai.ModeWordChunk {
+		t.Fatalf("mode=%s, want word-chunk", h.m.settings.StreamMode)
+	}
+	h.sendKey(keyChar("m"))
 	h.sendKey(keyChar("m"))
 	if h.m.settings.StreamMode != openai.ModeOnce {
 		t.Fatalf("mode=%s", h.m.settings.StreamMode)

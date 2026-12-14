@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,6 +89,9 @@ type Model struct {
 	composing   bool
 	drafts      map[string]string
 	locked      map[string]string
+	charBufs    map[string]*CharBuffer
+	charSeq     map[string]int
+	nowFunc     func() time.Time
 	stagedCalls map[string][]openai.ToolCall
 	toolModal   toolModal
 	errorModal  errorModal
@@ -117,6 +121,10 @@ type Model struct {
 	apiKeyEditing  bool
 	apiKeyInput    textinput.Model
 	showAPIKey     bool
+	timeoutEditing bool
+	timeoutInput   textinput.Model
+	snippetOpen    bool
+	exportOpen     bool
 
 	showHelp   bool
 	toast      string
@@ -165,6 +173,11 @@ func New(opts Options) *Model {
 	apiKeyIn.Prompt = "Key:  "
 	apiKeyIn.Width = 44
 
+	timeoutIn := textinput.New()
+	timeoutIn.Placeholder = "Seconds (0 = never expire)"
+	timeoutIn.Prompt = "Timeout (s): "
+	timeoutIn.Width = 24
+
 	vp := viewport.New(60, 12)
 
 	label := opts.ServerLabel
@@ -186,12 +199,16 @@ func New(opts Options) *Model {
 		composer:       comp,
 		drafts:         map[string]string{},
 		locked:         map[string]string{},
+		charBufs:       map[string]*CharBuffer{},
+		charSeq:        map[string]int{},
+		nowFunc:        time.Now,
 		stagedCalls:    map[string][]openai.ToolCall{},
 		tplNameInput:   tplName,
 		tplBodyInput:   tplBody,
 		modelIDInput:   modelID,
 		modelDescInput: modelDesc,
 		apiKeyInput:    apiKeyIn,
+		timeoutInput:   timeoutIn,
 	}
 }
 
@@ -267,6 +284,17 @@ type sseClosedMsg struct {
 }
 
 type sseReconnectMsg struct{}
+
+type charFlushMsg struct {
+	requestID string
+	seq       int
+}
+
+type rulesReloadedMsg struct {
+	rules int
+	auto  int
+	err   error
+}
 
 type clearToastMsg struct {
 	seq int
@@ -400,6 +428,15 @@ func (m *Model) setToast(msg string, isErr bool) tea.Cmd {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.MouseMsg:
+		if m.toolModal.open {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.toolModal.descVP.LineUp(3)
+			case tea.MouseButtonWheelDown:
+				m.toolModal.descVP.LineDown(3)
+			}
+			return m, nil
+		}
 		if (m.activeTab == tabQueue || m.activeTab == tabHistory) && !m.hasModalOpen() {
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
@@ -429,6 +466,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.meta = msg.meta
 		m.connected = true
 		m.settings = msg.meta.Settings
+		m.applyThemeFromSettings()
 		m.models = msg.meta.Models
 		return m, nil
 
@@ -487,12 +525,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.settings != nil {
 			m.settings = *msg.settings
+			m.applyThemeFromSettings()
 		}
 		if msg.models != nil {
 			m.models = msg.models
 			m.settingsIdx = clampIdx(m.settingsIdx, len(m.models))
 		}
 		return m, nil
+
+	case charFlushMsg:
+		if m.charSeq[msg.requestID] != msg.seq {
+			return m, nil
+		}
+		return m, m.flushCharBuffer(msg.requestID)
+
+	case rulesReloadedMsg:
+		if msg.err != nil {
+			return m, m.setToast(msg.err.Error(), true)
+		}
+		return m, tea.Batch(
+			m.loadMeta(),
+			m.setToast(fmt.Sprintf("Reloaded %d rules (%d auto)", msg.rules, msg.auto), false),
+		)
 
 	case deltaDoneMsg:
 		m.deltaInFlight = false
@@ -536,6 +590,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.clearID != "" {
 				delete(m.drafts, msg.clearID)
 				delete(m.locked, msg.clearID)
+				delete(m.charBufs, msg.clearID)
 				delete(m.stagedCalls, msg.clearID)
 				if sel := m.selectedItem(); sel != nil && sel.ID == msg.clearID {
 					m.composer.SetValue("")
@@ -566,6 +621,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.settings != nil {
 			m.settings = *msg.settings
+			m.applyThemeFromSettings()
 		}
 		return m, tea.Batch(m.loadMeta(), m.setToast("Settings updated", false))
 
@@ -590,6 +646,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "hello":
 			m.connected = true
 		case "request.created", "request.updated":
+			if msg.ev.Type == "request.created" && m.settings.Bell {
+				ringBell()
+			}
 			cmds = append(cmds, m.loadMeta(), m.loadRequests(false))
 			if m.activeTab == tabHistory {
 				cmds = append(cmds, m.loadRequests(true))
@@ -659,6 +718,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.apiKeyEditing {
 		return m.handleAPIKeyEditorKey(msg)
 	}
+	if m.timeoutEditing {
+		return m.handleTimeoutEditorKey(msg)
+	}
+	if m.snippetOpen {
+		return m.handleSnippetModalKey(msg)
+	}
+	if m.exportOpen {
+		return m.handleExportModalKey(msg)
+	}
 	if m.filtering {
 		return m.handleFilterKey(msg)
 	}
@@ -724,7 +792,8 @@ func (m *Model) switchTab(tab int) tea.Cmd {
 
 func (m *Model) hasModalOpen() bool {
 	return m.showHelp || m.errorModal.open || m.toolModal.open ||
-		m.tplPicking || m.tplEditing || m.modelEditing || m.apiKeyEditing
+		m.tplPicking || m.tplEditing || m.modelEditing ||
+		m.apiKeyEditing || m.timeoutEditing || m.snippetOpen || m.exportOpen
 }
 
 func (m *Model) handleDetailScrollKey(msg tea.KeyMsg) bool {
@@ -799,6 +868,10 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.showRaw = !m.showRaw
 		m.refreshViewport()
+	case "y":
+		return m, m.copyDetailCmd()
+	case "o":
+		return m, m.openImageCmd()
 	case "c":
 		if sel := m.selectedItem(); sel != nil {
 			return m, m.claimCmd(sel.ID)
@@ -856,6 +929,14 @@ func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.showRaw = !m.showRaw
 		m.refreshViewport()
+	case "y":
+		return m, m.copyDetailCmd()
+	case "o":
+		return m, m.openImageCmd()
+	case "E":
+		return m, m.openExportModal()
+	case "f":
+		return m, m.resendSelectedCmd()
 	case "R":
 		if sel := m.selectedItem(); sel != nil {
 			return m, m.requeueCmd(sel.ID)
@@ -953,6 +1034,8 @@ func (m *Model) handleComposerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.drafts[sel.ID] = tail
 			return m, tea.Batch(cmd, m.flushDeltaQueue())
 		}
+	} else if m.isLiveCharChunk(sel) {
+		return m, tea.Batch(cmd, m.syncAndFlushCharChunk(sel.ID, val))
 	}
 	m.drafts[sel.ID] = val
 	return m, cmd
@@ -1000,6 +1083,11 @@ func (m *Model) handleTemplatePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if len(deltas) > 0 {
 				cmds = append(cmds, m.flushDeltaQueue())
 			}
+		} else if m.isLiveCharChunk(sel) {
+			if c := m.syncAndFlushCharChunk(sel.ID, next); c != nil {
+				cmds = append(cmds, c)
+			}
+			next = m.drafts[sel.ID]
 		}
 		m.drafts[sel.ID] = next
 		m.composing = true
@@ -1095,15 +1183,31 @@ func (m *Model) handleTemplateEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func nextStreamMode(cur string) string {
+	switch cur {
+	case openai.ModeWordChunk:
+		return openai.ModeCharChunk
+	case openai.ModeCharChunk:
+		return openai.ModeOnce
+	default:
+		return openai.ModeWordChunk
+	}
+}
+
+func nextDelayPreset(cur int) int {
+	for _, v := range []int{0, 150, 300, 500, 1000} {
+		if cur < v {
+			return v
+		}
+	}
+	return 0
+}
+
 func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "m", " ", "enter":
 		next := m.settings
-		if next.StreamMode == openai.ModeWordChunk {
-			next.StreamMode = openai.ModeOnce
-		} else {
-			next.StreamMode = openai.ModeWordChunk
-		}
+		next.StreamMode = nextStreamMode(next.StreamMode)
 		return m, m.saveSettingsCmd(next)
 	case "+", "=":
 		next := m.settings
@@ -1113,6 +1217,34 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		next := m.settings
 		next.ChunkDelayMS = max(0, next.ChunkDelayMS-25)
 		return m, m.saveSettingsCmd(next)
+	case "D":
+		next := m.settings
+		next.ChunkDelayMS = nextDelayPreset(next.ChunkDelayMS)
+		return m, m.saveSettingsCmd(next)
+	case "t":
+		m.timeoutEditing = true
+		m.timeoutInput.SetValue(strconv.Itoa(m.settings.RequestTimeoutS))
+		m.timeoutInput.CursorEnd()
+		m.timeoutInput.Focus()
+		return m, textinput.Blink
+	case "p":
+		next := m.settings
+		next.Theme = nextThemeName(next.Theme)
+		m.theme = newThemeByName(next.Theme)
+		return m, m.saveSettingsCmd(next)
+	case "b":
+		next := m.settings
+		next.Bell = !next.Bell
+		return m, m.saveSettingsCmd(next)
+	case "u":
+		next := m.settings
+		next.RulesPaused = !next.RulesPaused
+		return m, m.saveSettingsCmd(next)
+	case "R":
+		return m, m.reloadRulesCmd()
+	case "c":
+		m.snippetOpen = true
+		return m, nil
 	case "a":
 		m.apiKeyEditing = true
 		m.apiKeyInput.SetValue(m.settings.APIKey)
@@ -1121,6 +1253,14 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, textinput.Blink
 	case "v":
 		m.showAPIKey = !m.showAPIKey
+	case "Y":
+		if strings.TrimSpace(m.settings.APIKey) == "" {
+			return m, m.setToast("No API key configured", true)
+		}
+		if err := copyClipboard(m.settings.APIKey); err != nil {
+			return m, m.setToast(err.Error(), true)
+		}
+		return m, m.setToast("Copied API key to clipboard", false)
 	case "j", "down":
 		if m.settingsIdx < len(m.models)-1 {
 			m.settingsIdx++
@@ -1239,10 +1379,166 @@ func (m *Model) handleAPIKeyEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m *Model) handleTimeoutEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.timeoutEditing = false
+		m.timeoutInput.Blur()
+		return m, nil
+	case tea.KeyEnter, tea.KeyCtrlS:
+		val, err := strconv.Atoi(strings.TrimSpace(m.timeoutInput.Value()))
+		if err != nil || val < 0 || val > 86400 {
+			return m, m.setToast("Timeout must be between 0 and 86400 seconds", true)
+		}
+		m.timeoutEditing = false
+		m.timeoutInput.Blur()
+		next := m.settings
+		next.RequestTimeoutS = val
+		return m, m.saveSettingsCmd(next)
+	}
+	var cmd tea.Cmd
+	m.timeoutInput, cmd = m.timeoutInput.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) handleSnippetModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "q", "enter":
+		m.snippetOpen = false
+	case "1", "y":
+		py, _ := m.buildQuickSnippets()
+		if err := copyClipboard(py); err != nil {
+			return m, m.setToast(err.Error(), true)
+		}
+		m.snippetOpen = false
+		return m, m.setToast("Copied Python SDK snippet", false)
+	case "2":
+		_, curlCmd := m.buildQuickSnippets()
+		if err := copyClipboard(curlCmd); err != nil {
+			return m, m.setToast(err.Error(), true)
+		}
+		m.snippetOpen = false
+		return m, m.setToast("Copied curl command", false)
+	}
+	return m, nil
+}
+
+func (m *Model) openExportModal() tea.Cmd {
+	if m.detail == nil {
+		return m.setToast("Loading request...", false)
+	}
+	if len(m.detail.Answer) == 0 || string(m.detail.Answer) == "null" {
+		return m.setToast("Only answered requests can be exported", true)
+	}
+	m.exportOpen = true
+	return nil
+}
+
+func (m *Model) exportRulePath() string {
+	if m.meta != nil && strings.TrimSpace(m.meta.RulesFile) != "" {
+		return m.meta.RulesFile
+	}
+	return "humangpt-rules.yaml"
+}
+
+func (m *Model) handleExportModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "q":
+		m.exportOpen = false
+	case "1", "y":
+		yamlText, err := BuildYAMLRuleFromDetail(m.detail)
+		if err != nil {
+			m.exportOpen = false
+			return m, m.setToast(err.Error(), true)
+		}
+		m.exportOpen = false
+		if err := copyClipboard(yamlText); err != nil {
+			return m, m.setToast(err.Error(), true)
+		}
+		return m, m.setToast("Copied YAML rule to clipboard", false)
+	case "2":
+		target := m.exportRulePath()
+		err := AppendRuleToFile(target, m.detail)
+		m.exportOpen = false
+		if err != nil {
+			return m, m.setToast(err.Error(), true)
+		}
+		return m, m.setToast("Saved rule to "+target, false)
+	case "3":
+		dir := "fixtures"
+		err := SaveReplayFixtureFromDetail(dir, m.detail)
+		m.exportOpen = false
+		if err != nil {
+			return m, m.setToast(err.Error(), true)
+		}
+		return m, m.setToast("Saved replay fixture to ./fixtures/", false)
+	}
+	return m, nil
+}
+
 // ---------------------------------------------------------------- actions & sync
+
+func (m *Model) now() time.Time {
+	if m.nowFunc != nil {
+		return m.nowFunc()
+	}
+	return time.Now()
+}
+
+func (m *Model) applyThemeFromSettings() {
+	if m.settings.Theme != "" && m.settings.Theme != m.theme.name {
+		m.theme = newThemeByName(m.settings.Theme)
+	}
+}
 
 func (m *Model) isLiveWordChunk(item *client.RequestItem) bool {
 	return item != nil && item.Stream && item.StreamMode == openai.ModeWordChunk
+}
+
+func (m *Model) isLiveCharChunk(item *client.RequestItem) bool {
+	return item != nil && item.Stream && item.StreamMode == openai.ModeCharChunk
+}
+
+func (m *Model) syncAndFlushCharChunk(id, val string) tea.Cmd {
+	buf := m.charBufs[id]
+	if buf == nil {
+		buf = &CharBuffer{}
+		m.charBufs[id] = buf
+	}
+	buf.Sync(val, m.now())
+	return m.flushCharBuffer(id)
+}
+
+func (m *Model) flushCharBuffer(id string) tea.Cmd {
+	buf := m.charBufs[id]
+	if buf == nil {
+		return nil
+	}
+	delay := time.Duration(m.settings.ChunkDelayMS) * time.Millisecond
+	locked, rem, nextDue := buf.Flush(m.now(), delay)
+	var cmds []tea.Cmd
+	if locked != "" {
+		m.locked[id] += locked
+		m.deltaQueue = append(m.deltaQueue, deltaWork{requestID: id, text: locked})
+		m.drafts[id] = rem
+		if sel := m.selectedItem(); sel != nil && sel.ID == id {
+			m.composer.SetValue(rem)
+			m.composer.CursorEnd()
+		}
+		if cmd := m.flushDeltaQueue(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	} else {
+		m.drafts[id] = buf.Remaining()
+	}
+	if nextDue > 0 {
+		m.charSeq[id]++
+		seq := m.charSeq[id]
+		cmds = append(cmds, tea.Tick(nextDue, func(time.Time) tea.Msg {
+			return charFlushMsg{requestID: id, seq: seq}
+		}))
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) selectedItem() *client.RequestItem {
@@ -1311,6 +1607,8 @@ func (m *Model) dropQueuedFor(requestID string) {
 		}
 	}
 	m.deltaQueue = kept
+	delete(m.charBufs, requestID)
+	m.charSeq[requestID]++
 	if m.pendingSubmit != nil && m.pendingSubmit.requestID == requestID {
 		m.pendingSubmit = nil
 		m.submitting = false
@@ -1354,6 +1652,10 @@ func (m *Model) submitComposer() tea.Cmd {
 	text := tail
 	if m.isLiveWordChunk(sel) {
 		text = m.locked[sel.ID] + FinishTail(tail)
+	} else if m.isLiveCharChunk(sel) {
+		text = m.locked[sel.ID] + tail
+		delete(m.charBufs, sel.ID)
+		m.charSeq[sel.ID]++
 	}
 
 	staged := m.stagedCalls[sel.ID]
@@ -1390,7 +1692,7 @@ func (m *Model) submitComposer() tea.Cmd {
 	m.composing = false
 	m.composer.Blur()
 
-	if m.isLiveWordChunk(sel) && (m.deltaInFlight || len(m.deltaQueue) > 0) {
+	if (m.isLiveWordChunk(sel) || m.isLiveCharChunk(sel)) && (m.deltaInFlight || len(m.deltaQueue) > 0) {
 		m.pendingSubmit = &submitWork{
 			requestID: sel.ID,
 			text:      text,
@@ -1518,6 +1820,79 @@ func (m *Model) saveSettingsCmd(s client.Settings) tea.Cmd {
 		defer cancel()
 		saved, err := c.PutSettings(ctx, s)
 		return settingsSavedMsg{settings: saved, err: err}
+	}
+}
+
+func (m *Model) reloadRulesCmd() tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		total, auto, err := c.ReloadRules(ctx)
+		return rulesReloadedMsg{rules: total, auto: auto, err: err}
+	}
+}
+
+func (m *Model) copyDetailCmd() tea.Cmd {
+	if m.detail == nil {
+		return m.setToast("Loading request...", false)
+	}
+	text := copyRequestDetailText(m.detail, m.showRaw)
+	if err := copyClipboard(text); err != nil {
+		return m.setToast(err.Error(), true)
+	}
+	return m.setToast("Copied to clipboard", false)
+}
+
+func (m *Model) openImageCmd() tea.Cmd {
+	if m.detail == nil {
+		return m.setToast("Loading request...", false)
+	}
+	var imgURL string
+	for _, msg := range m.detail.Summary.Messages {
+		if len(msg.Images) > 0 {
+			imgURL = msg.Images[0]
+			break
+		}
+	}
+	if imgURL == "" {
+		return m.setToast("No images in this request", true)
+	}
+	target := imgURL
+	if strings.HasPrefix(imgURL, "data:image/") {
+		path, err := SaveInlineImageTemp(imgURL)
+		if err != nil {
+			return m.setToast(err.Error(), true)
+		}
+		target = path
+	}
+	if err := openExternal(target); err != nil {
+		return m.setToast(err.Error(), true)
+	}
+	return m.setToast("Opened image in external viewer", false)
+}
+
+func (m *Model) resendSelectedCmd() tea.Cmd {
+	if m.detail == nil {
+		return m.setToast("Loading request...", false)
+	}
+	c, base := m.client, m.ctx
+	endpoint := m.detail.Request.Endpoint
+	body := append([]byte(nil), m.detail.Body...)
+	apiKey := m.settings.APIKey
+	id := m.detail.Request.ID
+	return func() tea.Msg {
+		go func() {
+			bg := context.Background()
+			if base != nil {
+				bg = base
+			}
+			ctx, cancel := context.WithTimeout(bg, 5*time.Minute)
+			defer cancel()
+			_, _ = c.ResendRequest(ctx, endpoint, body, apiKey)
+		}()
+		time.Sleep(25 * time.Millisecond)
+		return actionDoneMsg{toast: fmt.Sprintf("Resent %s to Queue (press 1)", shortID(id)), refresh: true}
 	}
 }
 

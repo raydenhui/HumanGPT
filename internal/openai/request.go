@@ -13,14 +13,18 @@ const (
 )
 
 // Stream modes. In word-chunk mode the operator's words reach the client as
-// they are typed. In once mode the whole answer is sent at the end.
+// they are typed. In char-chunk mode typed characters stream after a grace
+// delay so typos can be fixed. In once mode the whole answer is sent at the end.
 const (
 	ModeWordChunk = "word-chunk"
+	ModeCharChunk = "char-chunk"
 	ModeOnce      = "once"
 )
 
 // ValidMode reports whether m is a known stream mode.
-func ValidMode(m string) bool { return m == ModeWordChunk || m == ModeOnce }
+func ValidMode(m string) bool {
+	return m == ModeWordChunk || m == ModeCharChunk || m == ModeOnce
+}
 
 // Request is a parsed /v1 call.
 type Request struct {

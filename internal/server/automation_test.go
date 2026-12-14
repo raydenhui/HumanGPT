@@ -312,3 +312,78 @@ func TestRecordAndReplayRoundtrip(t *testing.T) {
 		t.Fatalf("replay should not leave pending requests: len=%d err=%v", len(rows), err)
 	}
 }
+
+func TestCharChunkStreamAndSettingsExtrasAndRulesReload(t *testing.T) {
+	rulesPath := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(rulesPath, []byte(`
+unmatched: wait
+rules:
+  - name: ping
+    mode: auto
+    match:
+      user_regex: "^ping$"
+    reply:
+      text: pong v1
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHarness(t, func(c *config.Config) { c.RulesFile = rulesPath })
+
+	// 1. Char-chunk SSE emits single-character delta frames.
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"ab"}],"stream":true,"stream_mode":"char-chunk"}`)
+	id := h.pendingID()
+	if r := h.answer(id, `{"text":"hi!","chunk_delay_ms":1}`); r.status != http.StatusOK {
+		t.Fatalf("answer failed: %d %s", r.status, r.body)
+	}
+	res := wait(t, ch)
+	if res.status != http.StatusOK || !strings.Contains(res.body, `"content":"h"`) ||
+		!strings.Contains(res.body, `"content":"i"`) || !strings.Contains(res.body, `"content":"!"`) {
+		t.Fatalf("expected char-by-char deltas in body:\n%s", res.body)
+	}
+
+	// 2. Settings validate & persist theme, bell, request_timeout_s, and rules_paused.
+	rBad := h.do(http.MethodPut, "/api/settings", `{"theme":"neon"}`)
+	if rBad.status != http.StatusBadRequest {
+		t.Fatalf("expected 400 on bad theme, got %d", rBad.status)
+	}
+	rSet := h.do(http.MethodPut, "/api/settings",
+		`{"stream_mode":"char-chunk","stream_chunk_delay_ms":150,"request_timeout_s":15,"theme":"light","bell":true,"rules_paused":true}`)
+	if rSet.status != http.StatusOK {
+		t.Fatalf("put settings failed: %d %s", rSet.status, rSet.body)
+	}
+	sm := decodeMap(t, rSet.body)
+	if sm["stream_mode"] != "char-chunk" || sm["theme"] != "light" || sm["bell"] != true ||
+		sm["rules_paused"] != true || int(sm["request_timeout_s"].(float64)) != 15 {
+		t.Fatalf("unexpected settings: %+v", sm)
+	}
+
+	// Paused rules should park instead of auto-answering.
+	chPaused := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"ping"}]}`)
+	pausedID := h.pendingID()
+	h.answer(pausedID, `{"text":"manual"}`)
+	wait(t, chPaused)
+
+	// Resume rules and reload edited rules.yaml from disk.
+	h.do(http.MethodPut, "/api/settings", `{"rules_paused":false}`)
+	if err := os.WriteFile(rulesPath, []byte(`
+unmatched: wait
+rules:
+  - name: ping
+    mode: auto
+    match:
+      user_regex: "^ping$"
+    reply:
+      text: pong v2
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rReload := h.do(http.MethodPost, "/api/rules/reload", "")
+	if rReload.status != http.StatusOK {
+		t.Fatalf("reload failed: %d %s", rReload.status, rReload.body)
+	}
+	rAuto := h.do(http.MethodPost, "/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"ping"}]}`)
+	if rAuto.status != http.StatusOK || !strings.Contains(rAuto.body, "pong v2") {
+		t.Fatalf("expected pong v2 after reload, got %d %s", rAuto.status, rAuto.body)
+	}
+}

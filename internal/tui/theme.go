@@ -6,6 +6,7 @@ import (
 )
 
 type theme struct {
+	name             string
 	headerBar        lipgloss.Style
 	headerTitle      lipgloss.Style
 	headerMeta       lipgloss.Style
@@ -31,18 +32,69 @@ type theme struct {
 	badgeBase        lipgloss.Style
 }
 
-func newTheme() theme {
-	accent := lipgloss.AdaptiveColor{Light: "#0f766e", Dark: "#2dd4bf"}
-	fg := lipgloss.AdaptiveColor{Light: "#1f2937", Dark: "#e5e7eb"}
-	dim := lipgloss.AdaptiveColor{Light: "#6b7280", Dark: "#9ca3af"}
-	border := lipgloss.AdaptiveColor{Light: "#d1d5db", Dark: "#374151"}
-	surface := lipgloss.AdaptiveColor{Light: "#f3f4f6", Dark: "#1f2937"}
-	selectedBg := lipgloss.AdaptiveColor{Light: "#ccfbf1", Dark: "#134e4a"}
-	green := lipgloss.AdaptiveColor{Light: "#15803d", Dark: "#4ade80"}
-	red := lipgloss.AdaptiveColor{Light: "#b91c1c", Dark: "#f87171"}
-	amber := lipgloss.AdaptiveColor{Light: "#b45309", Dark: "#fbbf24"}
+func newTheme() theme { return newThemeByName("dark") }
 
+func nextThemeName(cur string) string {
+	switch cur {
+	case "dark":
+		return "light"
+	case "light":
+		return "high-contrast"
+	default:
+		return "dark"
+	}
+}
+
+func newThemeByName(name string) theme {
+	switch name {
+	case "light":
+		return buildTheme(
+			"light",
+			lipgloss.Color("#0f766e"),
+			lipgloss.Color("#111827"),
+			lipgloss.Color("#4b5563"),
+			lipgloss.Color("#cbd5e1"),
+			lipgloss.Color("#f1f5f9"),
+			lipgloss.Color("#ccfbf1"),
+			lipgloss.Color("#15803d"),
+			lipgloss.Color("#b91c1c"),
+			lipgloss.Color("#b45309"),
+			lipgloss.Color("#ffffff"),
+		)
+	case "high-contrast":
+		return buildTheme(
+			"high-contrast",
+			lipgloss.Color("#22d3ee"),
+			lipgloss.Color("#ffffff"),
+			lipgloss.Color("#d1d5db"),
+			lipgloss.Color("#e5e7eb"),
+			lipgloss.Color("#111827"),
+			lipgloss.Color("#0e7490"),
+			lipgloss.Color("#4ade80"),
+			lipgloss.Color("#ff6b6b"),
+			lipgloss.Color("#fde047"),
+			lipgloss.Color("#000000"),
+		)
+	default:
+		return buildTheme(
+			"dark",
+			lipgloss.AdaptiveColor{Light: "#0f766e", Dark: "#2dd4bf"},
+			lipgloss.AdaptiveColor{Light: "#1f2937", Dark: "#e5e7eb"},
+			lipgloss.AdaptiveColor{Light: "#6b7280", Dark: "#9ca3af"},
+			lipgloss.AdaptiveColor{Light: "#d1d5db", Dark: "#374151"},
+			lipgloss.AdaptiveColor{Light: "#f3f4f6", Dark: "#1f2937"},
+			lipgloss.AdaptiveColor{Light: "#ccfbf1", Dark: "#134e4a"},
+			lipgloss.AdaptiveColor{Light: "#15803d", Dark: "#4ade80"},
+			lipgloss.AdaptiveColor{Light: "#b91c1c", Dark: "#f87171"},
+			lipgloss.AdaptiveColor{Light: "#b45309", Dark: "#fbbf24"},
+			lipgloss.AdaptiveColor{Light: "#ffffff", Dark: "#0f172a"},
+		)
+	}
+}
+
+func buildTheme(name string, accent, fg, dim, border, surface, selectedBg, green, red, amber, tabText lipgloss.TerminalColor) theme {
 	return theme{
+		name: name,
 		headerBar: lipgloss.NewStyle().
 			Padding(0, 1).
 			BorderStyle(lipgloss.NormalBorder()).
@@ -52,7 +104,7 @@ func newTheme() theme {
 		headerMeta:  lipgloss.NewStyle().Foreground(dim),
 		tabActive: lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.AdaptiveColor{Light: "#ffffff", Dark: "#0f172a"}).
+			Foreground(tabText).
 			Background(accent).
 			Padding(0, 1),
 		tabInactive: lipgloss.NewStyle().
@@ -130,7 +182,7 @@ func (t theme) stateBadge(state string) lipgloss.Style {
 		return t.badgeBase.Foreground(lipgloss.AdaptiveColor{Light: "#b45309", Dark: "#fbbf24"})
 	case store.StateAnswered, store.StateStreamed:
 		return t.badgeBase.Foreground(lipgloss.AdaptiveColor{Light: "#15803d", Dark: "#4ade80"})
-	case store.StateTimedOut, store.StateDiscarded, store.StateInterrupted, store.StateCancelled:
+	case store.StateTimedOut, store.StateDiscarded, store.StateInterrupted, store.StateCancelled, store.StateErrored:
 		return t.badgeBase.Foreground(lipgloss.AdaptiveColor{Light: "#b91c1c", Dark: "#f87171"})
 	default:
 		return t.badgeBase

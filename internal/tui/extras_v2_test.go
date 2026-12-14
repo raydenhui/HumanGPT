@@ -1,0 +1,316 @@
+package tui
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/raydenhui/HumanGPT/internal/client"
+	"github.com/raydenhui/HumanGPT/internal/config"
+	"github.com/raydenhui/HumanGPT/internal/store"
+)
+
+func TestCharChunkGraceDelayTypoFixAndFlush(t *testing.T) {
+	h := newTUIHarness(t)
+	h.drive(h.m.Init())
+
+	// Switch to Settings -> set stream_mode=char-chunk and delay=500ms (all intermediate nextDue > 150ms drive skip).
+	h.sendKey(keyChar("4"))
+	h.sendKey(keyChar("m")) // word-chunk -> char-chunk
+	h.sendKey(keyChar("D")) // 0 -> 150
+	h.sendKey(keyChar("D")) // 150 -> 300
+	h.sendKey(keyChar("D")) // 300 -> 500
+	if h.m.settings.StreamMode != "char-chunk" || h.m.settings.ChunkDelayMS != 500 {
+		t.Fatalf("settings=%+v", h.m.settings)
+	}
+	h.sendKey(keyChar("1"))
+
+	now := time.Unix(1000, 0)
+	h.m.nowFunc = func() time.Time { return now }
+
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"type carefully"}],"stream":true}`)
+	h.drive(h.m.loadRequests(false))
+	id := h.m.pending[0].ID
+
+	// Enter composer and type "ab" at t0, typo "z" at t0+50ms.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendKey(keyChar("a"))
+	h.sendKey(keyChar("b"))
+	now = now.Add(50 * time.Millisecond)
+	h.sendKey(keyChar("z"))
+
+	// Typo is still inside the 500ms grace window: nothing streamed yet!
+	if got := h.m.locked[id]; got != "" {
+		t.Fatalf("expected nothing locked during grace period, got %q", got)
+	}
+
+	// Fix typo at t0+200ms before 500ms expires: Backspace 'z', type 'c' (stamped at t0+200ms).
+	now = time.Unix(1000, 0).Add(200 * time.Millisecond)
+	h.sendKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	h.sendKey(keyChar("c"))
+
+	if h.m.composer.Value() != "abc" {
+		t.Fatalf("composer=%q, want abc", h.m.composer.Value())
+	}
+
+	// Advance to t0+510ms: "ab" (stamped at t0) matures (>=500ms), while "c" needs 190ms (>150ms drive skip).
+	now = time.Unix(1000, 0).Add(510 * time.Millisecond)
+	_, cmd := h.m.Update(charFlushMsg{requestID: id, seq: h.m.charSeq[id]})
+	h.drive(cmd)
+
+	if h.m.locked[id] != "ab" || h.m.composer.Value() != "c" {
+		t.Fatalf("after first flush: locked=%q tail=%q", h.m.locked[id], h.m.composer.Value())
+	}
+
+	// Submit finishes with "abc" (never saw 'z').
+	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	resp := <-ch
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(body), `"content":"z"`) {
+		t.Fatalf("typo character 'z' leaked into SSE stream:\n%s", string(body))
+	}
+	if !strings.Contains(string(body), `"content":"ab"`) ||
+		!strings.Contains(string(body), `"content":"c"`) {
+		t.Fatalf("missing expected characters in SSE stream:\n%s", string(body))
+	}
+}
+
+func TestCustomErrorModalAndDelay(t *testing.T) {
+	h := newTUIHarness(t)
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"custom err"}]}`)
+	h.drive(h.m.Init())
+
+	h.sendKey(keyChar("e"))
+	if !strings.Contains(h.m.View(), "[9] Custom status / delay...") {
+		t.Fatalf("missing custom option in error modal:\n%s", h.m.View())
+	}
+	h.sendKey(keyChar("9"))
+	if h.m.errorModal.step != errorStepCustom {
+		t.Fatal("expected custom error step")
+	}
+
+	// Edit code (field 1) and Retry-After (field 3), keep Status 503.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyTab})
+	h.sendRunes("overloaded")
+	h.sendKey(tea.KeyMsg{Type: tea.KeyTab})
+	h.sendKey(tea.KeyMsg{Type: tea.KeyTab})
+	h.sendKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	h.sendRunes("11")
+	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+
+	resp := <-ch
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "11" || !strings.Contains(string(body), "overloaded") {
+		t.Fatalf("unexpected custom error response: %d retry=%q body=%s", resp.StatusCode, resp.Header.Get("Retry-After"), string(body))
+	}
+}
+
+func TestSettingsThemeBellTimeoutRulesAndSnippet(t *testing.T) {
+	origClip := copyClipboard
+	origBell := ringBell
+	t.Cleanup(func() {
+		copyClipboard = origClip
+		ringBell = origBell
+	})
+
+	var copied []string
+	copyClipboard = func(s string) error {
+		copied = append(copied, s)
+		return nil
+	}
+	bellCount := 0
+	ringBell = func() { bellCount++ }
+
+	rulesPath := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(rulesPath, []byte(`
+unmatched: wait
+rules:
+  - name: ping
+    mode: auto
+    match:
+      user_regex: "^ping$"
+    reply:
+      text: pong one
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newTUIHarnessWithConfig(t, func(c *config.Config) { c.RulesFile = rulesPath })
+	h.drive(h.m.Init())
+
+	h.sendKey(keyChar("4"))
+
+	// Cycle theme p: dark -> light -> high-contrast.
+	h.sendKey(keyChar("p"))
+	if h.m.settings.Theme != "light" || h.m.theme.name != "light" {
+		t.Fatalf("theme=%s/%s, want light", h.m.settings.Theme, h.m.theme.name)
+	}
+	h.sendKey(keyChar("p"))
+	if h.m.settings.Theme != "high-contrast" || h.m.theme.name != "high-contrast" {
+		t.Fatalf("theme=%s/%s, want high-contrast", h.m.settings.Theme, h.m.theme.name)
+	}
+
+	// Toggle bell and verify SSE request.created rings it.
+	h.sendKey(keyChar("b"))
+	if !h.m.settings.Bell {
+		t.Fatal("expected bell=true")
+	}
+	_, _ = h.m.Update(sseEventMsg{ev: client.Event{Type: "request.created", State: store.StatePending}})
+	if bellCount != 1 {
+		t.Fatalf("bellCount=%d, want 1", bellCount)
+	}
+
+	// Edit timeout via 't' modal.
+	h.sendKey(keyChar("t"))
+	if !h.m.timeoutEditing {
+		t.Fatal("expected timeoutEditing=true")
+	}
+	h.m.timeoutInput.SetValue("45")
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if h.m.settings.RequestTimeoutS != 45 || h.srv.Queue().Timeout() != 45*time.Second {
+		t.Fatalf("timeout setting=%d queue=%v", h.m.settings.RequestTimeoutS, h.srv.Queue().Timeout())
+	}
+
+	// Pause rules with 'u' -> auto rule parks instead of answering.
+	h.sendKey(keyChar("u"))
+	if !h.m.settings.RulesPaused {
+		t.Fatal("expected RulesPaused=true")
+	}
+	chPaused := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"ping"}]}`)
+	h.drive(h.m.loadRequests(false))
+	if len(h.m.pending) != 1 {
+		t.Fatalf("expected paused rule to park request, got pending=%d", len(h.m.pending))
+	}
+	_ = h.c.Discard(t.Context(), h.m.pending[0].ID)
+	(<-chPaused).Body.Close()
+
+	// Resume rules and reload edited rules.yaml with 'R'.
+	h.sendKey(keyChar("u"))
+	if err := os.WriteFile(rulesPath, []byte(`
+unmatched: wait
+rules:
+  - name: ping
+    mode: auto
+    match:
+      user_regex: "^ping$"
+    reply:
+      text: pong reloaded
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.sendKey(keyChar("R"))
+	resp, err := http.Post(h.ts.URL+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"human-gpt","messages":[{"role":"user","content":"ping"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), "pong reloaded") {
+		t.Fatalf("expected pong reloaded after R, got %s", string(body))
+	}
+
+	// Quick snippet modal 'c' -> copy Python snippet with '1'.
+	h.sendKey(keyChar("c"))
+	if !h.m.snippetOpen || !strings.Contains(h.m.View(), "from openai import OpenAI") {
+		t.Fatalf("snippet modal missing Python code:\n%s", h.m.View())
+	}
+	h.sendKey(keyChar("1"))
+	if len(copied) != 1 || !strings.Contains(copied[0], "OpenAI(") {
+		t.Fatalf("copied=%+v", copied)
+	}
+}
+
+func TestCopyImagePreviewExportAndResend(t *testing.T) {
+	origDir, _ := os.Getwd()
+	tmp := t.TempDir()
+	_ = os.Chdir(tmp)
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+
+	origClip := copyClipboard
+	origOpen := openExternal
+	t.Cleanup(func() {
+		copyClipboard = origClip
+		openExternal = origOpen
+	})
+
+	var copied []string
+	var opened []string
+	copyClipboard = func(s string) error {
+		copied = append(copied, s)
+		return nil
+	}
+	openExternal = func(target string) error {
+		opened = append(opened, target)
+		return nil
+	}
+
+	imgURI := makeTestPNGURI(t)
+	h := newTUIHarness(t)
+	reqBody := fmt.Sprintf(`{"model":"human-gpt","messages":[{"role":"user","content":[{"type":"text","text":"See image"},{"type":"image_url","image_url":{"url":%q}}]}]}`, imgURI)
+	ch := h.park("/v1/chat/completions", reqBody)
+	h.drive(h.m.Init())
+
+	// Queue view renders inline half-block image preview.
+	if !strings.Contains(h.m.View(), "▀") || !strings.Contains(h.m.View(), "png 8x8") {
+		t.Fatalf("expected inline image preview in detail:\n%s", h.m.View())
+	}
+
+	// 'o' saves inline image and launches external viewer.
+	h.sendKey(keyChar("o"))
+	if len(opened) != 1 || !strings.HasSuffix(opened[0], ".png") {
+		t.Fatalf("opened=%+v", opened)
+	}
+	_ = os.Remove(opened[0])
+
+	// 'y' copies plain text detail.
+	h.sendKey(keyChar("y"))
+	if len(copied) != 1 || !strings.Contains(copied[0], "See image") {
+		t.Fatalf("copied=%+v", copied)
+	}
+
+	// Answer and move to History tab.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendRunes("Looks blue")
+	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	(<-ch).Body.Close()
+
+	h.sendKey(keyChar("2"))
+	if len(h.m.history) != 1 {
+		t.Fatalf("expected 1 history item, got %d", len(h.m.history))
+	}
+
+	// 'E' opens Export modal -> '1' copies YAML rule, 'E' -> '3' saves replay fixture.
+	h.sendKey(keyChar("E"))
+	if !h.m.exportOpen {
+		t.Fatal("expected export modal open")
+	}
+	h.sendKey(keyChar("1"))
+	if len(copied) != 2 || !strings.Contains(copied[1], "Looks blue") {
+		t.Fatalf("expected exported YAML on clipboard, got %+v", copied)
+	}
+
+	h.sendKey(keyChar("E"))
+	h.sendKey(keyChar("3"))
+	entries, err := os.ReadDir(filepath.Join(tmp, "fixtures"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 replay fixture, got len=%d err=%v", len(entries), err)
+	}
+
+	// 'f' resends request into Queue.
+	h.sendKey(keyChar("f"))
+	h.sendKey(keyChar("1"))
+	if len(h.m.pending) != 1 {
+		t.Fatalf("expected resent request in Queue, got pending=%d", len(h.m.pending))
+	}
+	_ = h.c.Discard(t.Context(), h.m.pending[0].ID)
+}

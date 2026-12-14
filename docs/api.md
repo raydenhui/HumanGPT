@@ -13,8 +13,8 @@ answers it in the operator UI, then returned in the OpenAI shape.
 | `POST /v1/completions` | Legacy completions: `model`, `prompt` (string or string list), `max_tokens`, `temperature`, `top_p`, `stop`, `stream`, `stream_options.include_usage`, `n`. Parked and answered like chat requests. |
 | `POST /v1/embeddings` | Deterministic unit-normalized vectors: `model`, `input` (string or string list), `encoding_format` (`float` or `base64`), `dimensions`. Answers at once without parking. |
 
-Both POST routes also accept a non-OpenAI `stream_mode` field (`word-chunk` or `once`) that
-overrides the Settings default for that one request. Send it from the SDK with
+POST routes also accept a non-OpenAI `stream_mode` field (`word-chunk`, `char-chunk`, or `once`)
+that overrides the Settings default for that one request. Send it from the SDK with
 `extra_body={"stream_mode": "once"}`.
 
 Unknown JSON fields are accepted, like the real API. Bodies that are not valid get an
@@ -68,7 +68,7 @@ The same request and answer always give the same numbers, so tests can assert on
 `stream: true` requests are still parked and answered by a human. The response headers are sent
 when the first frame is ready, not when the request arrives.
 
-There are two delivery modes. The default is set in the **Settings** tab, and a request can
+There are three delivery modes. The default is set in the **Settings** tab, and a request can
 override it with `stream_mode`.
 
 - **`word-chunk`** (default): each word the operator finishes (a word followed by a space or a
@@ -79,6 +79,8 @@ override it with `stream_mode`.
     The lock logic lives in `internal/tui/wordlock.go`.
   - If the client got only part of the answer as live deltas, the rest is sent before the final
     frames. The text the client builds up always equals the final answer.
+- **`char-chunk`**: holds newly typed characters for `stream_chunk_delay_ms` before sending them as
+  single-character SSE deltas so typos can be erased before reaching the client.
 - **`once`**: the operator types freely and presses `Ctrl+S` or `Alt+Enter`. The whole answer
   goes out as one delta.
 
