@@ -79,6 +79,8 @@ func (m *Model) View() string {
 
 	if m.showHelp {
 		body = m.overlay(body, m.renderHelpModal(), m.width, bodyH)
+	} else if m.errorModal.open {
+		body = m.overlay(body, m.renderErrorModal(), m.width, bodyH)
 	} else if m.toolModal.open {
 		body = m.overlay(body, m.renderToolModal(), m.width, bodyH)
 	} else if m.tplPicking {
@@ -120,6 +122,9 @@ func (m *Model) renderHeader() string {
 			op = m.client.Operator()
 		}
 		metaText = fmt.Sprintf("%s · %s · op:%s", m.serverLabel, m.meta.APIKeyMode, op)
+		if m.meta.AutoRules > 0 {
+			metaText = fmt.Sprintf("rules:%d auto · %s", m.meta.AutoRules, metaText)
+		}
 	}
 
 	left := lipgloss.JoinHorizontal(lipgloss.Center,
@@ -138,6 +143,8 @@ func (m *Model) renderFooter() string {
 	switch {
 	case m.showHelp:
 		hints = []string{"? / Esc", "close help"}
+	case m.errorModal.open:
+		hints = []string{"1-8 / Enter", "inject", "j/k", "move", "Esc", "cancel"}
 	case m.toolModal.open && m.toolModal.step == toolStepPicker:
 		hints = []string{"j/k", "pick", "Enter", "edit", "g", "auto-gen", "x", "undo", "Ctrl+S", "send", "Esc", "close"}
 	case m.toolModal.open:
@@ -151,7 +158,7 @@ func (m *Model) renderFooter() string {
 	case m.composing:
 		hints = []string{"Ctrl+S / Alt+Enter", "send", "Ctrl+T", "template", "Ctrl+G", "JSON", "Esc", "stop typing"}
 	case m.activeTab == tabQueue:
-		hints = []string{"j/k", "move", "Enter/i", "reply", "t", "tool", "G", "JSON", "T", "template", "r", "raw", "c", "claim", "d", "discard", "x", "timeout", "/", "filter", "?", "help", "q", "quit"}
+		hints = []string{"j/k", "move", "Enter/i", "reply", "t", "tool", "e", "error", "a", "accept", "G", "JSON", "T", "template", "r", "raw", "c", "claim", "d", "discard", "x", "timeout", "/", "filter", "?", "help", "q", "quit"}
 	case m.activeTab == tabHistory:
 		hints = []string{"j/k", "move", "r", "raw", "R", "requeue", "/", "search", "?", "help", "q", "quit"}
 	case m.activeTab == tabTemplates:
@@ -229,8 +236,11 @@ func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, t
 		for i := start; i < end; i++ {
 			it := items[i]
 			tag := "chat"
-			if it.Endpoint == openai.EndpointResponses {
+			switch it.Endpoint {
+			case openai.EndpointResponses:
 				tag = "resp"
+			case openai.EndpointCompletions:
+				tag = "cmpl"
 			}
 			flags := ""
 			if it.Stream {
@@ -307,6 +317,24 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 			replyLabel = m.theme.muted.Render(replyLabel + " — Enter to type")
 		}
 		parts = append(parts, replyLabel)
+		if m.detail != nil && m.detail.Request.ID == sel.ID && m.detail.Suggestion != nil {
+			sug := m.detail.Suggestion
+			summary := sug.Text
+			if len(sug.ToolCalls) > 0 {
+				names := make([]string, len(sug.ToolCalls))
+				for i, tc := range sug.ToolCalls {
+					names[i] = tc.Name
+				}
+				summary = "tool_calls: " + strings.Join(names, ", ")
+			} else if sug.Refusal != "" {
+				summary = "refusal: " + sug.Refusal
+			} else if sug.Error != nil {
+				summary = fmt.Sprintf("error %d", sug.Error.Status)
+			}
+			parts = append(parts, m.theme.lockedBox.Width(innerW).Render(
+				truncate(fmt.Sprintf("▸ suggestion (rule %q): %s  [a accept]", sug.RuleName, summary), max(20, innerW-4)),
+			))
+		}
 		if staged := m.stagedCalls[sel.ID]; len(staged) > 0 {
 			names := make([]string, len(staged))
 			for i, c := range staged {
@@ -475,7 +503,7 @@ func (m *Model) renderHelpModal() string {
 		m.theme.sectionTitle.Render("HumanGPT TUI Help"),
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
-		"Queue:         j/k move · Enter/i reply · t tool call · G JSON skeleton",
+		"Queue:         j/k move · Enter/i reply · t tool · e error · a accept · G JSON",
 		"               T template · r raw JSON · c claim · d discard · x timeout · / filter",
 		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T template · Ctrl+G JSON · Esc exit",
 		"               word-chunk mode sends each finished word as you type",

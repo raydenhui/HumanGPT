@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,13 +48,61 @@ func TestServeRejectsBadConfig(t *testing.T) {
 }
 
 func TestFlagsOverrideConfig(t *testing.T) {
-	f := serverFlags{envFile: filepath.Join(t.TempDir(), "none"), host: "0.0.0.0", port: 9999, db: "/tmp/x.db", models: "m.json"}
+	f := serverFlags{
+		envFile:   filepath.Join(t.TempDir(), "none"),
+		host:      "0.0.0.0",
+		port:      9999,
+		db:        "/tmp/x.db",
+		models:    "m.json",
+		rulesFile: "rules.yaml",
+		recordDir: "rec",
+		replayDir: "rep",
+	}
 	cfg, err := f.load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Host != "0.0.0.0" || cfg.Port != 9999 || cfg.DBPath != "/tmp/x.db" || cfg.ModelsConfig != "m.json" {
+	if cfg.Host != "0.0.0.0" || cfg.Port != 9999 || cfg.DBPath != "/tmp/x.db" || cfg.ModelsConfig != "m.json" ||
+		cfg.RulesFile != "rules.yaml" || cfg.RecordDir != "rec" || cfg.ReplayDir != "rep" {
 		t.Fatalf("%+v", cfg)
+	}
+}
+
+func TestRulesCheckCLI(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.yaml")
+	if err := os.WriteFile(good, []byte(`
+unmatched: wait
+rules:
+  - name: ping
+    mode: auto
+    match:
+      user_regex: "^ping$"
+    reply:
+      text: pong
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(bad, []byte("bogus_field: 123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"rules", "check", good}, &out, &errb); code != 0 || !strings.Contains(out.String(), "ok (1 rules, 1 auto)") {
+		t.Fatalf("good rules check: code=%d out=%q err=%q", code, out.String(), errb.String())
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"rules", "check", bad}, &out, &errb); code != 1 {
+		t.Fatalf("bad rules check: code=%d err=%q", code, errb.String())
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"rules"}, &out, &errb); code != 2 {
+		t.Fatalf("missing subcommand code=%d", code)
 	}
 }
 
