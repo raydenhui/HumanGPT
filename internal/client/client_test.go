@@ -85,6 +85,21 @@ func TestOperatorFallback(t *testing.T) {
 	}
 }
 
+func TestNormalizeOSUsername(t *testing.T) {
+	cases := map[string]string{
+		`WORKSTATION\alice`: "alice",
+		`CORP\jdoe`:         "jdoe",
+		"DOMAIN/bob":        "bob",
+		"alice":             "alice",
+		"  ":                "",
+	}
+	for in, want := range cases {
+		if got := normalizeOSUsername(in); got != want {
+			t.Errorf("normalizeOSUsername(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestMetaRequestsClaimDeltaAndAnswer(t *testing.T) {
 	e := newTestEnv(t, "")
 	ctx := context.Background()

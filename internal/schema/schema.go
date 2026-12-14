@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -21,6 +22,7 @@ type Field struct {
 	Type        string
 	Description string
 	Required    bool
+	Nullable    bool
 	Enum        []any
 	Default     any
 	Example     any
@@ -243,6 +245,9 @@ func generateValue(root, s map[string]any, propName string, depth int) any {
 	if ex, ok := s["examples"].([]any); ok && len(ex) > 0 {
 		return ex[0]
 	}
+	if ex, ok := s["example"]; ok {
+		return ex
+	}
 	if en, ok := s["enum"].([]any); ok && len(en) > 0 {
 		return en[0]
 	}
@@ -286,7 +291,7 @@ func generateValue(root, s map[string]any, propName string, depth int) any {
 		}
 		return out
 	case "integer":
-		return generateInteger(s)
+		return generateInteger(s, propName)
 	case "number":
 		return generateNumber(s)
 	case "boolean":
@@ -304,34 +309,34 @@ func generateString(s map[string]any, propName string) string {
 	val := "example"
 	format, _ := s["format"].(string)
 	switch strings.ToLower(format) {
-	case "email":
+	case "email", "idn-email":
 		val = "user@example.com"
-	case "uri", "url":
+	case "uri", "url", "iri", "uri-reference":
 		val = "https://example.com"
 	case "date":
 		val = "2026-01-15"
+	case "time":
+		val = "12:00:00Z"
 	case "date-time":
 		val = "2026-01-15T12:00:00Z"
+	case "duration":
+		val = "PT5M"
 	case "uuid":
 		val = "00000000-0000-4000-8000-000000000001"
 	case "ipv4":
 		val = "192.0.2.1"
+	case "ipv6":
+		val = "2001:db8::1"
+	case "hostname", "idn-hostname":
+		val = "example.com"
+	case "regex":
+		val = "^[a-z0-9_-]+$"
+	case "json-pointer":
+		val = "/items/0"
 	default:
-		switch strings.ToLower(propName) {
-		case "city":
-			val = "Paris"
-		case "email":
-			val = "user@example.com"
-		case "url", "uri":
-			val = "https://example.com"
-		case "date":
-			val = "2026-01-15"
-		case "query", "q":
-			val = "example query"
-		case "id":
-			val = "id_123"
-		case "unit":
-			val = "celsius"
+		desc, _ := s["description"].(string)
+		if detected := detectStringExample(propName, desc); detected != "" {
+			val = detected
 		}
 	}
 	if minLen, ok := asInt(s["minLength"]); ok && utf8.RuneCountInString(val) < minLen {
@@ -344,8 +349,208 @@ func generateString(s map[string]any, propName string) string {
 	return val
 }
 
-func generateInteger(s map[string]any) int64 {
+func tokenizeName(name string) []string {
+	if name == "" {
+		return nil
+	}
+	var tokens []string
+	var cur []rune
+	runes := []rune(name)
+	flush := func() {
+		if len(cur) > 0 {
+			tokens = append(tokens, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := runes[i-1]
+			hasNextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && hasNextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return tokens
+}
+
+func hasAnyToken(tokens []string, candidates ...string) bool {
+	for _, t := range tokens {
+		for _, c := range candidates {
+			if t == c {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func detectStringExample(propName, description string) string {
+	tokens := tokenizeName(propName)
+	norm := strings.Join(tokens, "_")
+
+	switch {
+	case hasAnyToken(tokens, "glob") || norm == "file_pattern" || norm == "path_pattern":
+		return "**/*.go"
+	case hasAnyToken(tokens, "dir", "directory", "folder", "cwd", "workdir", "workspace") || norm == "working_dir" || norm == "root_dir":
+		return "./workspace"
+	case norm == "filename" || norm == "file_name" || norm == "basename":
+		return "example.txt"
+	case hasAnyToken(tokens, "path", "file", "filepath") || norm == "file_path" || norm == "source_path" || norm == "dest_path" || norm == "target_path" || norm == "input_path" || norm == "output_path":
+		return "src/example.txt"
+	case hasAnyToken(tokens, "command", "cmd", "bash", "exec", "cmdline") || norm == "shell_command" || norm == "command_line" || norm == "script":
+		return "echo hello"
+	case norm == "args" || norm == "arguments" || norm == "flags":
+		return "--verbose"
+	case hasAnyToken(tokens, "url", "uri", "href", "endpoint", "webhook", "callback") || norm == "link" || norm == "base_url":
+		return "https://example.com"
+	case hasAnyToken(tokens, "email", "mail") || norm == "recipient" || norm == "sender":
+		return "user@example.com"
+	case hasAnyToken(tokens, "hostname", "domain") || norm == "host" || norm == "server":
+		return "example.com"
+	case hasAnyToken(tokens, "ip", "ipv4") || norm == "ip_address":
+		return "192.0.2.1"
+	case norm == "method" || norm == "http_method":
+		return "GET"
+	case hasAnyToken(tokens, "regex", "regexp", "pattern"):
+		return "TODO|FIXME"
+	case hasAnyToken(tokens, "sql") || norm == "sql_query":
+		return "SELECT id, name FROM items LIMIT 10"
+	case hasAnyToken(tokens, "query", "search", "keyword") || norm == "q" || norm == "filter":
+		return "example query"
+	case hasAnyToken(tokens, "json", "payload") || norm == "json_body":
+		return "{}"
+	case norm == "diff" || norm == "patch":
+		return "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+new"
+	case norm == "code" || norm == "source_code" || norm == "snippet" || norm == "code_snippet":
+		return "print('hello')"
+	case hasAnyToken(tokens, "language", "lang") || norm == "programming_language":
+		return "python"
+	case norm == "locale":
+		return "en-US"
+	case norm == "currency":
+		return "USD"
+	case norm == "country":
+		return "US"
+	case norm == "timezone" || norm == "tz":
+		return "UTC"
+	case norm == "branch" || norm == "ref":
+		return "main"
+	case hasAnyToken(tokens, "repo", "repository"):
+		return "org/repo"
+	case hasAnyToken(tokens, "commit", "sha", "hash"):
+		return "a1b2c3d"
+	case norm == "env" || norm == "environment":
+		return "staging"
+	case norm == "version" || norm == "semver":
+		return "1.0.0"
+	case hasAnyToken(tokens, "uuid", "guid"):
+		return "00000000-0000-4000-8000-000000000001"
+	case hasAnyToken(tokens, "token", "secret", "password") || norm == "api_key":
+		return "tok_example_123"
+	case norm == "id" || (len(tokens) > 0 && tokens[len(tokens)-1] == "id"):
+		return "id_123"
+	case hasAnyToken(tokens, "username", "login", "handle"):
+		return "alice"
+	case norm == "first_name":
+		return "Alice"
+	case norm == "last_name":
+		return "Smith"
+	case norm == "name" || norm == "author" || norm == "owner":
+		return "Alice"
+	case hasAnyToken(tokens, "phone", "tel"):
+		return "+1-555-0100"
+	case hasAnyToken(tokens, "datetime", "timestamp") || norm == "created_at" || norm == "updated_at":
+		return "2026-01-15T12:00:00Z"
+	case hasAnyToken(tokens, "date"):
+		return "2026-01-15"
+	case norm == "time":
+		return "12:00:00"
+	case hasAnyToken(tokens, "color", "colour"):
+		return "#2dd4bf"
+	case hasAnyToken(tokens, "mime") || norm == "content_type":
+		return "application/json"
+	case hasAnyToken(tokens, "encoding", "charset"):
+		return "utf-8"
+	case hasAnyToken(tokens, "title", "subject", "headline"):
+		return "Example title"
+	case hasAnyToken(tokens, "summary", "description", "desc"):
+		return "Example description"
+	case hasAnyToken(tokens, "message", "msg", "prompt", "text", "body", "content", "note", "comment", "reason"):
+		return "Example message"
+	case hasAnyToken(tokens, "city", "location"):
+		return "Paris"
+	case norm == "unit":
+		return "celsius"
+	}
+
+	d := strings.ToLower(description)
+	if d == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(d, "directory") || strings.Contains(d, "folder") || strings.Contains(d, "working dir"):
+		return "./workspace"
+	case strings.Contains(d, "file path") || strings.Contains(d, "filepath") || strings.Contains(d, "path to") || strings.Contains(d, "filename") || strings.Contains(d, "file name"):
+		return "src/example.txt"
+	case strings.Contains(d, "shell command") || strings.Contains(d, "command to run") || strings.Contains(d, "command to execute") || strings.Contains(d, "bash command") || strings.Contains(d, "terminal command"):
+		return "echo hello"
+	case strings.Contains(d, "url") || strings.Contains(d, "uri") || strings.Contains(d, "endpoint") || strings.Contains(d, "http"):
+		return "https://example.com"
+	case strings.Contains(d, "email"):
+		return "user@example.com"
+	case strings.Contains(d, "regex") || strings.Contains(d, "regular expression"):
+		return "TODO|FIXME"
+	case strings.Contains(d, "sql"):
+		return "SELECT id, name FROM items LIMIT 10"
+	case strings.Contains(d, "json"):
+		return "{}"
+	case strings.Contains(d, "uuid"):
+		return "00000000-0000-4000-8000-000000000001"
+	case strings.Contains(d, "city"):
+		return "Paris"
+	case strings.Contains(d, "date"):
+		return "2026-01-15"
+	case strings.Contains(d, "branch"):
+		return "main"
+	case strings.Contains(d, "ip address") || strings.Contains(d, "ipv4"):
+		return "192.0.2.1"
+	case strings.Contains(d, "hostname") || strings.Contains(d, "domain"):
+		return "example.com"
+	}
+	return ""
+}
+
+func generateInteger(s map[string]any, propName string) int64 {
 	val := int64(1)
+	tokens := tokenizeName(propName)
+	norm := strings.Join(tokens, "_")
+	switch {
+	case hasAnyToken(tokens, "port"):
+		val = 8080
+	case hasAnyToken(tokens, "limit", "count") || norm == "max_results" || norm == "page_size" || norm == "per_page" || norm == "top_k":
+		val = 10
+	case hasAnyToken(tokens, "offset", "skip"):
+		val = 0
+	case norm == "end_line":
+		val = 20
+	case norm == "timeout_ms" || norm == "delay_ms" || norm == "interval_ms" || norm == "duration_ms":
+		val = 1000
+	case hasAnyToken(tokens, "timeout") || norm == "timeout_s" || norm == "timeout_sec" || norm == "timeout_seconds":
+		val = 30
+	case norm == "status" || norm == "status_code" || norm == "http_status":
+		val = 200
+	case norm == "year":
+		val = 2026
+	case norm == "age":
+		val = 30
+	}
 	if minV, ok := asFloat(s["minimum"]); ok {
 		ceil := int64(math.Ceil(minV))
 		if val < ceil {
@@ -746,6 +951,7 @@ func Fields(schemaRaw json.RawMessage) []Field {
 			Name:     name,
 			Type:     primaryType(prop),
 			Required: reqSet[name],
+			Nullable: isNullableSchema(root, prop, 0),
 			Default:  prop["default"],
 		}
 		f.Description, _ = prop["description"].(string)
@@ -754,6 +960,8 @@ func Fields(schemaRaw json.RawMessage) []Field {
 		}
 		if ex, ok := prop["examples"].([]any); ok && len(ex) > 0 {
 			f.Example = ex[0]
+		} else if ex, ok := prop["example"]; ok {
+			f.Example = ex
 		}
 		f.Schema, _ = json.Marshal(prop)
 		out = append(out, f)
@@ -804,57 +1012,189 @@ func BuildObject(fields []Field, values map[string]string) (string, error) {
 		if !present {
 			continue
 		}
-		trimmed := strings.TrimSpace(raw)
-		isEmpty := raw == ""
-		if f.Type != "string" && f.Type != "" {
-			isEmpty = trimmed == ""
-		}
-		if isEmpty {
+		if isEmptyFieldInput(f, raw) {
 			if f.Required && (f.Type == "string" || f.Type == "") {
 				obj[f.Name] = ""
 			}
 			continue
 		}
-
-		switch f.Type {
-		case "boolean":
-			b, err := strconv.ParseBool(trimmed)
-			if err != nil {
-				return "", fmt.Errorf("%s: must be true or false", f.Name)
-			}
-			obj[f.Name] = b
-		case "integer":
-			n, err := strconv.ParseInt(trimmed, 10, 64)
-			if err != nil {
-				return "", fmt.Errorf("%s: must be an integer", f.Name)
-			}
-			obj[f.Name] = n
-		case "number":
-			v, err := strconv.ParseFloat(trimmed, 64)
-			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-				return "", fmt.Errorf("%s: must be a number", f.Name)
-			}
-			obj[f.Name] = v
-		case "object", "array":
-			dec := json.NewDecoder(strings.NewReader(trimmed))
-			dec.UseNumber()
-			var parsed any
-			if err := dec.Decode(&parsed); err != nil {
-				return "", fmt.Errorf("%s: invalid JSON (%v)", f.Name, err)
-			}
-			obj[f.Name] = parsed
-		case "null":
-			if trimmed != "null" {
-				return "", fmt.Errorf("%s: must be null", f.Name)
-			}
-			obj[f.Name] = nil
-		default:
-			obj[f.Name] = raw
+		parsed, err := parseFieldInput(f, raw)
+		if err != nil {
+			return "", err
 		}
+		obj[f.Name] = parsed
 	}
 	b, err := json.Marshal(obj)
 	if err != nil {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// BuildEditorObject formats all schema fields as a pretty-printed JSON object
+// for external editors and raw JSON editing. Required empty fields get typed
+// empty values, and optional empty fields are included as null.
+func BuildEditorObject(fields []Field, values map[string]string) (string, error) {
+	obj := make(map[string]any, len(fields))
+	for _, f := range fields {
+		raw := values[f.Name]
+		if isEmptyFieldInput(f, raw) {
+			if f.Required {
+				obj[f.Name] = typedEmptyValue(f.Type)
+			} else {
+				obj[f.Name] = nil
+			}
+			continue
+		}
+		parsed, err := parseFieldInput(f, raw)
+		if err != nil {
+			// Keep partial input rather than discarding what the user typed.
+			obj[f.Name] = raw
+			continue
+		}
+		obj[f.Name] = parsed
+	}
+	b, err := json.MarshalIndent(obj, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// StripOptionalNulls removes top-level null keys from rawJSON when the
+// matching schema field is optional and non-nullable.
+func StripOptionalNulls(schemaRaw json.RawMessage, rawJSON string) string {
+	trimmed := strings.TrimSpace(rawJSON)
+	if trimmed == "" {
+		return rawJSON
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return rawJSON
+	}
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return rawJSON
+	}
+	fields := Fields(schemaRaw)
+	if len(fields) == 0 {
+		return rawJSON
+	}
+	fieldByName := make(map[string]Field, len(fields))
+	for _, f := range fields {
+		fieldByName[f.Name] = f
+	}
+	changed := false
+	for k, v := range obj {
+		if v != nil {
+			continue
+		}
+		if f, ok := fieldByName[k]; ok && !f.Required && !f.Nullable {
+			delete(obj, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return rawJSON
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return rawJSON
+	}
+	return string(b)
+}
+
+func isNullableSchema(root, s map[string]any, depth int) bool {
+	if s == nil || depth > 16 {
+		return false
+	}
+	for _, t := range allowedTypes(s["type"]) {
+		if t == "null" {
+			return true
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		if branches, ok := s[key].([]any); ok {
+			for _, entry := range branches {
+				sub, ok := entry.(map[string]any)
+				if !ok {
+					continue
+				}
+				var nextDepth int
+				sub, nextDepth = resolveRef(root, sub, depth+1)
+				if isNullableSchema(root, sub, nextDepth) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isEmptyFieldInput(f Field, raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if f.Type != "string" && f.Type != "" {
+		return strings.TrimSpace(raw) == ""
+	}
+	return false
+}
+
+func typedEmptyValue(fieldType string) any {
+	switch fieldType {
+	case "integer", "number":
+		return 0
+	case "boolean":
+		return false
+	case "array":
+		return []any{}
+	case "object":
+		return map[string]any{}
+	case "null":
+		return nil
+	default:
+		return ""
+	}
+}
+
+func parseFieldInput(f Field, raw string) (any, error) {
+	trimmed := strings.TrimSpace(raw)
+	switch f.Type {
+	case "boolean":
+		b, err := strconv.ParseBool(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("%s: must be true or false", f.Name)
+		}
+		return b, nil
+	case "integer":
+		n, err := strconv.ParseInt(trimmed, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s: must be an integer", f.Name)
+		}
+		return n, nil
+	case "number":
+		v, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, fmt.Errorf("%s: must be a number", f.Name)
+		}
+		return v, nil
+	case "object", "array":
+		dec := json.NewDecoder(strings.NewReader(trimmed))
+		dec.UseNumber()
+		var parsed any
+		if err := dec.Decode(&parsed); err != nil {
+			return nil, fmt.Errorf("%s: invalid JSON (%v)", f.Name, err)
+		}
+		return parsed, nil
+	case "null":
+		if trimmed != "null" {
+			return nil, fmt.Errorf("%s: must be null", f.Name)
+		}
+		return nil, nil
+	default:
+		return raw, nil
+	}
 }

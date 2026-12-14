@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -32,7 +31,7 @@ type toolModal struct {
 	choice         openai.ToolChoiceInfo
 	rawMode        bool
 	fields         []schema.Field
-	fieldInputs    []textinput.Model
+	fieldInputs    []textarea.Model
 	fieldIdx       int
 	rawInput       textarea.Model
 	validationErrs []string
@@ -41,8 +40,9 @@ type toolModal struct {
 }
 
 type editorFinishedMsg struct {
-	path string
-	err  error
+	path     string
+	fromForm bool
+	err      error
 }
 
 func (m *Model) openToolModal() tea.Cmd {
@@ -76,9 +76,11 @@ func (m *Model) openToolModal() tea.Cmd {
 	rawIn.Placeholder = "{}"
 	rawIn.ShowLineNumbers = false
 	rawIn.Prompt = ""
+	rawIn.CharLimit = 0
 	rawIn.SetWidth(54)
 	rawIn.SetHeight(6)
 
+	m.clearSelection()
 	m.composing = false
 	m.composer.Blur()
 	m.toolModal = toolModal{
@@ -98,23 +100,54 @@ func (m *Model) openToolModal() tea.Cmd {
 func (m *Model) toolModalDims() (modalW, innerH, leftW, rightW int) {
 	w := max(52, m.width)
 	h := max(16, m.height)
-	modalW = min(max(50, w-4), 120)
+	modalW = min(max(50, w-4), 160)
 	bodyH := max(8, h-4)
 	// modalBox uses 4 lines of border+padding, plus title (1), blank (1), blank (1), hint (1) = 8.
 	innerH = max(5, bodyH-8)
 	contentW := max(42, modalW-6)
-	leftW = max(18, contentW*42/100)
-	rightW = max(20, contentW-leftW-3)
+	if m.toolModal.step == toolStepForm {
+		leftW = max(24, contentW*55/100)
+	} else {
+		leftW = max(18, contentW*42/100)
+	}
+	rightW = max(18, contentW-leftW-3)
+	leftW = max(18, contentW-rightW-3)
 	return modalW, innerH, leftW, rightW
+}
+
+func toolFormFocusedHeight(avail, numFields int) int {
+	if numFields <= 1 {
+		return max(2, min(8, avail-1))
+	}
+	h := min(5, max(2, avail-3))
+	return min(h, max(1, avail-1))
+}
+
+func (m *Model) syncToolFormWidths() {
+	if !m.toolModal.open || len(m.toolModal.tools) == 0 {
+		return
+	}
+	_, innerH, leftW, _ := m.toolModalDims()
+	errReserve := 0
+	if len(m.toolModal.validationErrs) > 0 {
+		errReserve = 1
+	}
+	avail := max(3, innerH-errReserve)
+	focusedH := toolFormFocusedHeight(avail, len(m.toolModal.fields))
+	for i := range m.toolModal.fieldInputs {
+		m.toolModal.fieldInputs[i].SetWidth(max(14, leftW))
+		m.toolModal.fieldInputs[i].SetHeight(focusedH)
+	}
+	m.toolModal.rawInput.SetWidth(max(16, leftW-2))
+	m.toolModal.rawInput.SetHeight(max(3, innerH-3))
 }
 
 func (m *Model) syncToolDescViewport(resetTop bool) {
 	if !m.toolModal.open || len(m.toolModal.tools) == 0 {
 		return
 	}
-	_, innerH, leftW, rightW := m.toolModalDims()
-	m.toolModal.rawInput.SetWidth(max(16, leftW-2))
-	m.toolModal.rawInput.SetHeight(max(3, innerH-3))
+	m.syncToolFormWidths()
+	_, innerH, _, rightW := m.toolModalDims()
 
 	m.toolModal.descVP.Width = rightW
 	m.toolModal.descVP.Height = max(3, innerH-1) // 1 line reserved for pane header
@@ -169,10 +202,25 @@ func (m *Model) syncToolDescViewport(resetTop bool) {
 		}
 	}
 
-	m.toolModal.descVP.SetContent(strings.TrimRight(b.String(), "\n"))
+	if resetTop && m.selection.target == selToolDesc {
+		m.selection.clear()
+	}
+	m.toolDescBaseContent = strings.TrimRight(b.String(), "\n")
+	m.renderToolDescViewportContent()
 	if resetTop {
 		m.toolModal.descVP.GotoTop()
 	}
+}
+
+func (m *Model) renderToolDescViewportContent() {
+	yOff := m.toolModal.descVP.YOffset
+	content := m.toolDescBaseContent
+	if m.selection.target == selToolDesc && m.selection.active() {
+		start, end := m.selection.bounds()
+		content = applyTextSelection(content, start, end, lipgloss.NewStyle().Reverse(true))
+	}
+	m.toolModal.descVP.SetContent(content)
+	m.toolModal.descVP.SetYOffset(yOff)
 }
 
 func (m *Model) enterToolForm() tea.Cmd {
@@ -193,15 +241,16 @@ func (m *Model) enterToolForm() tea.Cmd {
 	}
 
 	m.toolModal.rawMode = false
-	_, _, leftW, _ := m.toolModalDims()
-	inW := max(12, min(32, leftW-18))
-	inputs := make([]textinput.Model, len(fields))
+	inputs := make([]textarea.Model, len(fields))
 	for i, f := range fields {
-		in := textinput.New()
-		in.Prompt = ""
-		in.Width = inW
+		in := textarea.New()
+		in.ShowLineNumbers = false
+		in.Prompt = "│ "
+		in.FocusedStyle.Prompt = m.theme.keyHint
+		in.BlurredStyle.Prompt = m.theme.muted
+		in.CharLimit = 0
 		if f.Description != "" {
-			in.Placeholder = f.Description
+			in.Placeholder = strings.Join(strings.Fields(f.Description), " ")
 		} else if f.Type != "" {
 			in.Placeholder = f.Type
 		}
@@ -213,9 +262,10 @@ func (m *Model) enterToolForm() tea.Cmd {
 		inputs[i] = in
 	}
 	inputs[0].Focus()
+	inputs[0].CursorEnd()
 	m.toolModal.fieldInputs = inputs
 	m.syncToolDescViewport(true)
-	return textinput.Blink
+	return textarea.Blink
 }
 
 func (m *Model) handleToolModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -369,21 +419,31 @@ func (m *Model) handleToolFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.Type {
-	case tea.KeyTab, tea.KeyDown:
+	case tea.KeyTab:
+		return m, m.focusToolField(m.toolModal.fieldIdx + 1)
+	case tea.KeyShiftTab:
+		return m, m.focusToolField(m.toolModal.fieldIdx - 1)
+	case tea.KeyUp:
 		if len(m.toolModal.fieldInputs) > 0 {
-			m.toolModal.fieldInputs[m.toolModal.fieldIdx].Blur()
-			m.toolModal.fieldIdx = (m.toolModal.fieldIdx + 1) % len(m.toolModal.fieldInputs)
-			m.toolModal.fieldInputs[m.toolModal.fieldIdx].Focus()
-			m.syncToolDescViewport(true)
-			return m, textinput.Blink
+			cur := &m.toolModal.fieldInputs[m.toolModal.fieldIdx]
+			if cur.Line() == 0 && cur.LineInfo().RowOffset == 0 {
+				return m, m.focusToolField(m.toolModal.fieldIdx - 1)
+			}
 		}
-	case tea.KeyShiftTab, tea.KeyUp:
+	case tea.KeyDown:
 		if len(m.toolModal.fieldInputs) > 0 {
-			m.toolModal.fieldInputs[m.toolModal.fieldIdx].Blur()
-			m.toolModal.fieldIdx = (m.toolModal.fieldIdx - 1 + len(m.toolModal.fieldInputs)) % len(m.toolModal.fieldInputs)
-			m.toolModal.fieldInputs[m.toolModal.fieldIdx].Focus()
-			m.syncToolDescViewport(true)
-			return m, textinput.Blink
+			cur := &m.toolModal.fieldInputs[m.toolModal.fieldIdx]
+			li := cur.LineInfo()
+			if cur.Line() >= cur.LineCount()-1 && li.RowOffset >= max(0, li.Height-1) {
+				return m, m.focusToolField(m.toolModal.fieldIdx + 1)
+			}
+		}
+	case tea.KeyEnter:
+		if len(m.toolModal.fieldInputs) > 0 {
+			f := m.toolModal.fields[m.toolModal.fieldIdx]
+			if len(f.Enum) > 0 || f.Type == "integer" || f.Type == "number" || f.Type == "boolean" || f.Type == "null" {
+				return m, m.focusToolField(m.toolModal.fieldIdx + 1)
+			}
 		}
 	case tea.KeyLeft:
 		if m.cycleEnum(-1) {
@@ -403,6 +463,19 @@ func (m *Model) handleToolFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+func (m *Model) focusToolField(nextIdx int) tea.Cmd {
+	n := len(m.toolModal.fieldInputs)
+	if n == 0 {
+		return nil
+	}
+	m.toolModal.fieldInputs[m.toolModal.fieldIdx].Blur()
+	m.toolModal.fieldIdx = ((nextIdx % n) + n) % n
+	m.toolModal.fieldInputs[m.toolModal.fieldIdx].Focus()
+	m.toolModal.fieldInputs[m.toolModal.fieldIdx].CursorEnd()
+	m.syncToolDescViewport(true)
+	return textarea.Blink
 }
 
 func (m *Model) stageAndSubmitToolForm() (tea.Model, tea.Cmd) {
@@ -425,6 +498,10 @@ func (m *Model) currentToolArgs() (string, error) {
 		if raw == "" {
 			return "{}", nil
 		}
+		if len(m.toolModal.tools) > 0 && m.toolModal.pickerIdx < len(m.toolModal.tools) {
+			tool := m.toolModal.tools[m.toolModal.pickerIdx]
+			raw = schema.StripOptionalNulls(tool.Parameters, raw)
+		}
 		return raw, nil
 	}
 	values := make(map[string]string, len(m.toolModal.fields))
@@ -434,6 +511,69 @@ func (m *Model) currentToolArgs() (string, error) {
 		}
 	}
 	return schema.BuildObject(m.toolModal.fields, values)
+}
+
+func (m *Model) currentToolEditorJSON() string {
+	if m.toolModal.rawMode {
+		raw := strings.TrimSpace(m.toolModal.rawInput.Value())
+		if (raw == "" || raw == "{}") && len(m.toolModal.fields) > 0 {
+			if out, err := schema.BuildEditorObject(m.toolModal.fields, nil); err == nil {
+				return out
+			}
+		}
+		if raw == "" {
+			return "{}"
+		}
+		var buf bytes.Buffer
+		if json.Indent(&buf, []byte(raw), "", "  ") == nil {
+			return buf.String()
+		}
+		return raw
+	}
+	values := make(map[string]string, len(m.toolModal.fields))
+	for i, f := range m.toolModal.fields {
+		if i < len(m.toolModal.fieldInputs) {
+			values[f.Name] = m.toolModal.fieldInputs[i].Value()
+		}
+	}
+	out, err := schema.BuildEditorObject(m.toolModal.fields, values)
+	if err != nil {
+		return "{}"
+	}
+	return out
+}
+
+func (m *Model) applyJSONToToolForm(raw string) bool {
+	if len(m.toolModal.fields) == 0 {
+		return false
+	}
+	dec := json.NewDecoder(strings.NewReader(strings.TrimSpace(raw)))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return false
+	}
+	known := make(map[string]bool, len(m.toolModal.fields))
+	for _, f := range m.toolModal.fields {
+		known[f.Name] = true
+	}
+	for k := range obj {
+		if !known[k] {
+			return false
+		}
+	}
+	for i, f := range m.toolModal.fields {
+		if v, ok := obj[f.Name]; ok && (v != nil || f.Nullable) {
+			m.toolModal.fieldInputs[i].SetValue(schema.FormatFieldValue(v))
+		} else {
+			m.toolModal.fieldInputs[i].SetValue("")
+		}
+	}
+	return true
 }
 
 func (m *Model) validateToolForm() (string, bool) {
@@ -472,24 +612,20 @@ func (m *Model) applyGeneratedToToolForm() error {
 			m.toolModal.fieldInputs[i].SetValue(schema.FormatFieldValue(fv))
 		}
 	}
+	if len(m.toolModal.fieldInputs) > 0 && m.toolModal.fieldIdx < len(m.toolModal.fieldInputs) {
+		m.toolModal.fieldInputs[m.toolModal.fieldIdx].CursorEnd()
+	}
 	return nil
 }
 
 func (m *Model) toggleToolRawMode() {
 	if !m.toolModal.rawMode {
-		args, err := m.currentToolArgs()
-		if err != nil {
-			m.toolModal.validationErrs = []string{err.Error()}
-			return
-		}
-		var buf bytes.Buffer
-		if json.Indent(&buf, []byte(args), "", "  ") == nil {
-			args = buf.String()
-		}
+		args := m.currentToolEditorJSON()
 		m.toolModal.rawMode = true
 		m.toolModal.validationErrs = nil
 		m.toolModal.rawInput.SetValue(args)
 		m.toolModal.rawInput.Focus()
+		m.toolModal.rawInput.CursorEnd()
 		return
 	}
 
@@ -505,7 +641,7 @@ func (m *Model) toggleToolRawMode() {
 		return
 	}
 	for i, f := range m.toolModal.fields {
-		if v, ok := obj[f.Name]; ok {
+		if v, ok := obj[f.Name]; ok && (v != nil || f.Nullable) {
 			m.toolModal.fieldInputs[i].SetValue(schema.FormatFieldValue(v))
 		} else {
 			m.toolModal.fieldInputs[i].SetValue("")
@@ -516,6 +652,7 @@ func (m *Model) toggleToolRawMode() {
 	if len(m.toolModal.fieldInputs) > 0 {
 		m.toolModal.fieldIdx = clampIdx(m.toolModal.fieldIdx, len(m.toolModal.fieldInputs))
 		m.toolModal.fieldInputs[m.toolModal.fieldIdx].Focus()
+		m.toolModal.fieldInputs[m.toolModal.fieldIdx].CursorEnd()
 	}
 }
 
@@ -546,21 +683,11 @@ func (m *Model) cycleEnum(dir int) bool {
 }
 
 func (m *Model) openExternalEditor() tea.Cmd {
-	editor := strings.TrimSpace(os.Getenv("VISUAL"))
-	if editor == "" {
-		editor = strings.TrimSpace(os.Getenv("EDITOR"))
-	}
-	if editor == "" {
-		return m.setToast("Set $EDITOR to edit in an external editor", true)
-	}
-	args, err := m.currentToolArgs()
+	bin, editorArgs, err := resolveEditor(editorGOOS, os.Getenv, editorLookPath)
 	if err != nil {
-		args = "{}"
+		return m.setToast(err.Error(), true)
 	}
-	var buf bytes.Buffer
-	if json.Indent(&buf, []byte(args), "", "  ") == nil {
-		args = buf.String()
-	}
+	args := m.currentToolEditorJSON()
 	tmp, err := os.CreateTemp("", "humangpt-args-*.json")
 	if err != nil {
 		return m.setToast(err.Error(), true)
@@ -573,11 +700,37 @@ func (m *Model) openExternalEditor() tea.Cmd {
 	}
 	tmp.Close()
 
-	parts := strings.Fields(editor)
-	cmd := exec.Command(parts[0], append(parts[1:], path)...)
+	fromForm := !m.toolModal.rawMode
+	cmd := exec.Command(bin, append(editorArgs, path)...)
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
-		return editorFinishedMsg{path: path, err: err}
+		return editorFinishedMsg{path: path, fromForm: fromForm, err: err}
 	})
+}
+
+func visibleFieldWindow(total, focused, availLines, focusedLines, unfocusedLines int) (start, end int) {
+	if total <= 0 || availLines <= 0 {
+		return 0, 0
+	}
+	focused = clampIdx(focused, total)
+	start, end = focused, focused+1
+	used := focusedLines
+	for start > 0 || end < total {
+		progressed := false
+		if end < total && used+unfocusedLines <= availLines {
+			end++
+			used += unfocusedLines
+			progressed = true
+		}
+		if start > 0 && used+unfocusedLines <= availLines {
+			start--
+			used += unfocusedLines
+			progressed = true
+		}
+		if !progressed {
+			break
+		}
+	}
+	return start, end
 }
 
 func visibleWindow(total, selected, maxRows int) (start, end int) {
@@ -612,7 +765,7 @@ func (m *Model) renderToolModal() string {
 	rightCol := lipgloss.JoinVertical(
 		lipgloss.Left,
 		truncate(rightHeader, rightW),
-		m.toolModal.descVP.View(),
+		m.mark("tool:desc", m.toolModal.descVP.View()),
 	)
 	rightBox := lipgloss.NewStyle().Width(rightW).Height(innerH).Render(rightCol)
 
@@ -638,22 +791,24 @@ func (m *Model) renderToolModal() string {
 				label += " [forced]"
 			}
 			label = truncate(label, max(8, leftW-1))
+			var row string
 			if i == m.toolModal.pickerIdx {
-				leftLines = append(leftLines, m.theme.itemSelected.Width(leftW).Render(label))
+				row = m.theme.itemSelected.Width(leftW).Render(label)
 			} else {
-				leftLines = append(leftLines, m.theme.itemNormal.Width(leftW).Render(label))
+				row = m.theme.itemNormal.Width(leftW).Render(label)
 			}
+			leftLines = append(leftLines, m.mark(fmt.Sprintf("tool:item:%d", i), row))
 		}
 		if len(staged) > 0 {
 			names := make([]string, len(staged))
 			for i, c := range staged {
 				names[i] = c.Name
 			}
-			leftLines = append(leftLines, m.theme.lockedBox.Width(leftW).Render(
+			leftLines = append(leftLines, m.mark("tool:staged", m.theme.lockedBox.Width(leftW).Render(
 				truncate(fmt.Sprintf("Staged (%d): %s", len(staged), strings.Join(names, ", ")), max(10, leftW-2)),
-			))
+			)))
 		}
-		leftBox := lipgloss.NewStyle().Width(leftW).Height(innerH).Render(strings.Join(leftLines, "\n"))
+		leftBox := m.mark("tool:list", lipgloss.NewStyle().Width(leftW).Height(innerH).Render(strings.Join(leftLines, "\n")))
 		divider := m.theme.muted.Render(strings.TrimSuffix(strings.Repeat("│\n", innerH), "\n"))
 		columns := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, " ", divider, " ", rightBox)
 
@@ -677,15 +832,15 @@ func (m *Model) renderToolModal() string {
 	}
 	var leftLines []string
 	if m.toolModal.rawMode {
-		leftLines = append(leftLines, m.toolModal.rawInput.View())
+		leftLines = append(leftLines, m.mark("tool:raw", m.toolModal.rawInput.View()))
 	} else {
 		errReserve := 0
 		if len(m.toolModal.validationErrs) > 0 {
-			errReserve = 2
+			errReserve = 1
 		}
-		fieldRows := max(2, innerH-errReserve)
-		start, end := visibleWindow(len(m.toolModal.fields), m.toolModal.fieldIdx, fieldRows)
-		labelW := max(10, min(22, leftW/2))
+		avail := max(3, innerH-errReserve)
+		focusedH := toolFormFocusedHeight(avail, len(m.toolModal.fields))
+		start, end := visibleFieldWindow(len(m.toolModal.fields), m.toolModal.fieldIdx, avail, 1+focusedH, 2)
 		for i := start; i < end; i++ {
 			f := m.toolModal.fields[i]
 			reqMark := " "
@@ -700,14 +855,35 @@ func (m *Model) renderToolModal() string {
 				}
 				meta = "enum[" + strings.Join(opts, "|") + "]"
 			}
-			rawLabel := truncate(fmt.Sprintf("%s%s (%s)", reqMark, f.Name, meta), labelW)
-			padded := fmt.Sprintf("%-*s", labelW, rawLabel)
-			if i == m.toolModal.fieldIdx {
-				padded = m.theme.keyHint.Render(padded)
-			} else {
-				padded = m.theme.itemNormal.Render(padded)
+			posTag := ""
+			if end-start < len(m.toolModal.fields) {
+				posTag = fmt.Sprintf(" [%d/%d]", i+1, len(m.toolModal.fields))
 			}
-			leftLines = append(leftLines, truncate(padded+" "+m.toolModal.fieldInputs[i].View(), leftW))
+			var fieldBlock string
+			if i == m.toolModal.fieldIdx {
+				label := m.theme.keyHint.Render(truncate(fmt.Sprintf("▸ %s%s (%s)%s", reqMark, f.Name, meta, posTag), leftW))
+				fieldBlock = lipgloss.NewStyle().Width(leftW).Render(label + "\n" + m.toolModal.fieldInputs[i].View())
+			} else {
+				label := m.theme.itemNormal.Render(truncate(fmt.Sprintf("  %s%s (%s)", reqMark, f.Name, meta), leftW))
+				val := m.toolModal.fieldInputs[i].Value()
+				preview := strings.ReplaceAll(val, "\r\n", " ↵ ")
+				preview = strings.ReplaceAll(preview, "\n", " ↵ ")
+				var prevLine string
+				if preview == "" {
+					ph := f.Type
+					if f.Description != "" {
+						ph = strings.Join(strings.Fields(f.Description), " ")
+					}
+					if ph == "" {
+						ph = "(empty)"
+					}
+					prevLine = m.theme.muted.Render(truncate("  "+ph, leftW))
+				} else {
+					prevLine = m.theme.itemNormal.Render(truncate("  "+preview, leftW))
+				}
+				fieldBlock = lipgloss.NewStyle().Width(leftW).Render(label + "\n" + prevLine)
+			}
+			leftLines = append(leftLines, m.mark(fmt.Sprintf("tool:field:%d", i), fieldBlock))
 		}
 	}
 	if len(m.toolModal.validationErrs) > 0 {
@@ -717,9 +893,9 @@ func (m *Model) renderToolModal() string {
 	divider := m.theme.muted.Render(strings.TrimSuffix(strings.Repeat("│\n", innerH), "\n"))
 	columns := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, " ", divider, " ", rightBox)
 
-	hint := "Tab field · PgUp/Dn scroll desc · Ctrl+G gen · Ctrl+J raw · Ctrl+E $EDITOR · Ctrl+A +add · Ctrl+S send"
+	hint := "Tab field · PgUp/Dn scroll desc · Ctrl+G gen · Ctrl+J raw · Ctrl+E editor · Ctrl+A +add · Ctrl+S send"
 	if m.toolModal.rawMode {
-		hint = "PgUp/Dn scroll desc · Ctrl+G gen · Ctrl+J form · Ctrl+E $EDITOR · Ctrl+A +add · Ctrl+S send · Esc back"
+		hint = "PgUp/Dn scroll desc · Ctrl+G gen · Ctrl+J form · Ctrl+E editor · Ctrl+A +add · Ctrl+S send · Esc back"
 	}
 	lines := []string{
 		m.theme.sectionTitle.Render(truncate(fmt.Sprintf("%s (%s)", selTool.Name, modeTag), modalW-6)),

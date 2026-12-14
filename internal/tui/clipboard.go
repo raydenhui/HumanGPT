@@ -15,6 +15,7 @@ var (
 	openExternal            = launchExternal
 	ringBell                = func() { _, _ = io.WriteString(os.Stdout, "\a") }
 	osc52Writer   io.Writer = os.Stdout
+	clipboardGOOS           = runtime.GOOS
 	execLookPath            = exec.LookPath
 	runPipeCmd              = runCmdStdin
 )
@@ -30,15 +31,35 @@ type clipTool struct {
 	args []string
 }
 
-func writeClipboard(text string) error {
-	tools := []clipTool{
-		{bin: "pbcopy"},
-		{bin: "wl-copy"},
-		{bin: "xclip", args: []string{"-selection", "clipboard"}},
-		{bin: "xsel", args: []string{"--clipboard", "--input"}},
-		{bin: "clip"},
+func clipboardToolsForOS(goos string) []clipTool {
+	switch goos {
+	case "windows":
+		return []clipTool{
+			{
+				bin: "powershell",
+				args: []string{
+					"-NoProfile", "-NonInteractive", "-STA", "-Command",
+					"[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $t = [Console]::In.ReadToEnd(); if ($t.Length -gt 0) { Set-Clipboard -Value $t }",
+				},
+			},
+			{bin: "clip"},
+		}
+	case "darwin":
+		return []clipTool{
+			{bin: "pbcopy"},
+		}
+	default:
+		return []clipTool{
+			{bin: "wl-copy"},
+			{bin: "xclip", args: []string{"-selection", "clipboard"}},
+			{bin: "xsel", args: []string{"--clipboard", "--input"}},
+			{bin: "clip.exe"},
+		}
 	}
-	for _, t := range tools {
+}
+
+func writeClipboard(text string) error {
+	for _, t := range clipboardToolsForOS(clipboardGOOS) {
 		if _, err := execLookPath(t.bin); err == nil {
 			if err := runPipeCmd(t.bin, t.args, text); err == nil {
 				return nil
@@ -51,15 +72,18 @@ func writeClipboard(text string) error {
 	return err
 }
 
-func launchExternal(target string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
+func externalOpenCmd(goos, target string) (string, []string) {
+	switch goos {
 	case "darwin":
-		cmd = exec.Command("open", target)
+		return "open", []string{target}
 	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "", target)
+		return "rundll32", []string{"url.dll,FileProtocolHandler", target}
 	default:
-		cmd = exec.Command("xdg-open", target)
+		return "xdg-open", []string{target}
 	}
-	return cmd.Start()
+}
+
+func launchExternal(target string) error {
+	bin, args := externalOpenCmd(clipboardGOOS, target)
+	return exec.Command(bin, args...).Start()
 }

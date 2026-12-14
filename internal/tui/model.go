@@ -134,6 +134,13 @@ type Model struct {
 	toastIsErr bool
 	toastSeq   int
 
+	zones               *zoneManager
+	selection           textSelection
+	detailBaseContent   string
+	toolDescBaseContent string
+	lastClickZone       string
+	lastClickAt         time.Time
+
 	sseEvents <-chan client.Event
 	sseErrc   <-chan error
 	sseCancel context.CancelFunc
@@ -145,6 +152,7 @@ func New(opts Options) *Model {
 	comp.Placeholder = "Type your answer... (Ctrl+S or Alt+Enter to send)"
 	comp.ShowLineNumbers = false
 	comp.Prompt = ""
+	comp.CharLimit = 0
 	comp.SetHeight(4)
 	comp.SetWidth(60)
 
@@ -160,6 +168,7 @@ func New(opts Options) *Model {
 	tplBody.Placeholder = "Template reply text..."
 	tplBody.ShowLineNumbers = false
 	tplBody.Prompt = ""
+	tplBody.CharLimit = 0
 	tplBody.SetHeight(6)
 	tplBody.SetWidth(52)
 
@@ -213,6 +222,7 @@ func New(opts Options) *Model {
 		modelDescInput: modelDesc,
 		apiKeyInput:    apiKeyIn,
 		timeoutInput:   timeoutIn,
+		zones:          newZoneManager(),
 	}
 }
 
@@ -433,24 +443,7 @@ func (m *Model) setToast(msg string, isErr bool) tea.Cmd {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.MouseMsg:
-		if m.toolModal.open {
-			switch msg.Button {
-			case tea.MouseButtonWheelUp:
-				m.toolModal.descVP.LineUp(3)
-			case tea.MouseButtonWheelDown:
-				m.toolModal.descVP.LineDown(3)
-			}
-			return m, nil
-		}
-		if (m.activeTab == tabQueue || m.activeTab == tabHistory) && !m.hasModalOpen() {
-			switch msg.Button {
-			case tea.MouseButtonWheelUp:
-				m.viewport.LineUp(3)
-			case tea.MouseButtonWheelDown:
-				m.viewport.LineDown(3)
-			}
-		}
-		return m, nil
+		return m.handleMouse(msg)
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -503,6 +496,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		changed := m.detailID != msg.id
+		if changed {
+			m.clearSelection()
+		}
 		m.detail = msg.detail
 		m.detailID = msg.id
 		if m.locked[msg.id] == "" && msg.detail.Emitted != "" {
@@ -580,10 +576,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if readErr != nil {
 			return m, m.setToast(readErr.Error(), true)
 		}
+		trimmed := strings.TrimSpace(string(raw))
+		if msg.fromForm && m.applyJSONToToolForm(trimmed) {
+			m.toolModal.rawMode = false
+			m.toolModal.validationErrs = nil
+			if len(m.toolModal.fieldInputs) > 0 {
+				m.toolModal.fieldIdx = clampIdx(m.toolModal.fieldIdx, len(m.toolModal.fieldInputs))
+				m.toolModal.fieldInputs[m.toolModal.fieldIdx].Focus()
+				m.toolModal.fieldInputs[m.toolModal.fieldIdx].CursorEnd()
+			}
+			m.syncToolDescViewport(false)
+			return m, m.setToast("Loaded arguments from editor", false)
+		}
 		m.toolModal.rawMode = true
 		m.toolModal.validationErrs = nil
-		m.toolModal.rawInput.SetValue(strings.TrimSpace(string(raw)))
+		m.toolModal.rawInput.SetValue(trimmed)
 		m.toolModal.rawInput.Focus()
+		m.toolModal.rawInput.CursorEnd()
+		m.syncToolDescViewport(false)
 		return m, m.setToast("Loaded JSON from editor", false)
 
 	case actionDoneMsg:
@@ -703,6 +713,18 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
+	if m.selection.active() {
+		switch {
+		case msg.String() == "y":
+			return m, m.copySelectionCmd()
+		case msg.Type == tea.KeyEsc:
+			m.clearSelection()
+			return m, nil
+		default:
+			m.clearSelection()
+		}
+	}
+
 	if m.showHelp {
 		if msg.String() == "?" || msg.Type == tea.KeyEsc || msg.String() == "q" {
 			m.showHelp = false
@@ -783,6 +805,7 @@ func (m *Model) switchTab(tab int) tea.Cmd {
 	if m.activeTab == tab {
 		return nil
 	}
+	m.clearSelection()
 	m.activeTab = tab
 	m.composing = false
 	m.detailFocus = false
@@ -882,6 +905,7 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "G":
 		return m, m.generateResponseSkeleton()
 	case "r":
+		m.clearSelection()
 		m.showRaw = !m.showRaw
 		m.refreshViewport()
 	case "y":
@@ -945,6 +969,7 @@ func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.ensureSelectedDetail()
 		}
 	case "r":
+		m.clearSelection()
 		m.showRaw = !m.showRaw
 		m.refreshViewport()
 	case "y":
@@ -1614,6 +1639,7 @@ func (m *Model) selectedItem() *client.RequestItem {
 func (m *Model) ensureSelectedDetail() tea.Cmd {
 	sel := m.selectedItem()
 	if sel == nil {
+		m.clearSelection()
 		m.detail = nil
 		m.detailID = ""
 		m.refreshViewport()

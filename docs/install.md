@@ -34,18 +34,28 @@ go install github.com/raydenhui/HumanGPT/cmd/humangpt@latest
 
 ## Docker and Docker Compose
 
-Build and run the headless server (`humangpt serve`) with persistent SQLite storage in the `humangpt-data` volume:
+Clone the repository, then start the headless server (`humangpt serve`) with persistent SQLite
+storage in the `humangpt-data` volume:
 
 ```sh
+git clone https://github.com/raydenhui/HumanGPT.git
+cd HumanGPT
 docker compose up -d
 ```
 
-Attach the TUI from your host binary or a second container:
+Once the container is running on port `8000`, point your OpenAI client at `http://127.0.0.1:8000/v1`
+and attach the TUI from a second container or your host binary:
 
 ```sh
-humangpt attach http://127.0.0.1:8000
-# Or inside Docker Compose:
 docker compose run --rm tui
+# Or with a local binary:
+humangpt attach http://127.0.0.1:8000
+```
+
+Stop the background server when finished:
+
+```sh
+docker compose down
 ```
 
 You can also run the published container image directly:
@@ -59,6 +69,11 @@ To use a YAML rules file or record/replay fixtures inside Docker, bind-mount the
 ## Build from source
 
 ```sh
-make go-build
+# Linux / macOS
+make build
 ./bin/humangpt
+
+# Windows (PowerShell)
+$env:CGO_ENABLED="0"; go build -o bin/humangpt.exe ./cmd/humangpt
+.\bin\humangpt.exe
 ```
