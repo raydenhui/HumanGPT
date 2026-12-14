@@ -1,0 +1,319 @@
+"""The official openai Python SDK reads everything the Go server sends."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+
+import httpx
+import openai
+import pytest
+
+WEATHER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Current weather for a city",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+    },
+}
+
+
+async def test_models(sdk):
+    models = await sdk.models.list()
+    assert [m.id for m in models.data] == ["human-gpt"]
+    model = await sdk.models.retrieve("human-gpt")
+    assert model.owned_by == "humangpt"
+    with pytest.raises(openai.NotFoundError):
+        await sdk.models.retrieve("missing")
+
+
+async def test_chat(sdk, operator):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(
+            model="human-gpt",
+            messages=[{"role": "system", "content": "Poetry only."}, {"role": "user", "content": "Say hello."}],
+        )
+    )
+    row = await operator.pending()
+    assert row["snippet"] == "Say hello."
+    await operator.answer(row["id"], text="Hello, brave tester!", operator="qa")
+
+    completion = await task
+    assert completion.object == "chat.completion"
+    assert completion.choices[0].message.content == "Hello, brave tester!"
+    assert completion.choices[0].finish_reason == "stop"
+    assert completion.usage.total_tokens == completion.usage.prompt_tokens + completion.usage.completion_tokens
+
+
+async def test_chat_stream_live_words(sdk, operator):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(
+            model="human-gpt",
+            messages=[{"role": "user", "content": "Count to three."}],
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+    )
+    row = await operator.pending()
+    for word in ["One,", " two,"]:
+        await operator.delta(row["id"], word)
+    await operator.answer(row["id"], text="One, two, three!")
+
+    stream = await task
+    pieces, finish, usage = [], [], None
+    async for chunk in stream:
+        if chunk.usage:
+            usage = chunk.usage
+        if chunk.choices and chunk.choices[0].delta.content:
+            pieces.append(chunk.choices[0].delta.content)
+        if chunk.choices and chunk.choices[0].finish_reason:
+            finish.append(chunk.choices[0].finish_reason)
+    assert pieces == ["One,", " two,", " three!"]
+    assert finish == ["stop"]
+    assert usage is not None and usage.completion_tokens > 0
+
+
+async def test_chat_tool_calls(sdk, operator):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(
+            model="human-gpt",
+            messages=[{"role": "user", "content": "Weather in Berlin and Paris?"}],
+            tools=[WEATHER_TOOL],
+        )
+    )
+    row = await operator.pending()
+    assert row["tools"] == ["get_weather"]
+    await operator.answer(
+        row["id"],
+        tool_calls=[
+            {"name": "get_weather", "arguments": {"city": "Berlin"}},
+            {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+        ],
+    )
+
+    completion = await task
+    calls = completion.choices[0].message.tool_calls
+    assert completion.choices[0].finish_reason == "tool_calls"
+    assert [json.loads(c.function.arguments)["city"] for c in calls] == ["Berlin", "Paris"]
+    assert all(c.id.startswith("call_") for c in calls)
+
+
+async def test_chat_stream_tool_calls(sdk, operator):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(
+            model="human-gpt", messages=[{"role": "user", "content": "x"}], tools=[WEATHER_TOOL], stream=True
+        )
+    )
+    row = await operator.pending()
+    await operator.answer(row["id"], tool_calls=[{"name": "get_weather", "arguments": {"city": "Rome"}}])
+
+    stream = await task
+    args, names, finish = "", [], None
+    async for chunk in stream:
+        choice = chunk.choices[0]
+        for call in choice.delta.tool_calls or []:
+            if call.function.name:
+                names.append(call.function.name)
+            args += call.function.arguments or ""
+        finish = choice.finish_reason or finish
+    assert names == ["get_weather"]
+    assert json.loads(args) == {"city": "Rome"}
+    assert finish == "tool_calls"
+
+
+async def test_chat_stream_helper_accumulates(sdk, operator):
+    """The SDK's higher-level stream helper builds the final message."""
+
+    async def consume():
+        async with sdk.chat.completions.stream(
+            model="human-gpt", messages=[{"role": "user", "content": "hi"}]
+        ) as stream:
+            async for _ in stream:
+                pass
+            return await stream.get_final_completion()
+
+    task = asyncio.create_task(consume())
+    row = await operator.pending()
+    await operator.delta(row["id"], "Hi")
+    await operator.answer(row["id"], text="Hi there")
+    final = await task
+    assert final.choices[0].message.content == "Hi there"
+
+
+async def test_responses(sdk, operator):
+    task = asyncio.create_task(
+        sdk.responses.create(model="human-gpt", instructions="Be terse.", input="What color is the ocean?")
+    )
+    row = await operator.pending("/v1/responses")
+    await operator.answer(row["id"], text="Blue, mostly.")
+
+    resp = await task
+    assert resp.object == "response"
+    assert resp.status == "completed"
+    assert resp.output_text == "Blue, mostly."
+    assert resp.usage.total_tokens == resp.usage.input_tokens + resp.usage.output_tokens
+
+
+async def test_responses_stream(sdk, operator):
+    task = asyncio.create_task(sdk.responses.create(model="human-gpt", input="tell me", stream=True))
+    row = await operator.pending("/v1/responses")
+    await operator.delta(row["id"], "The answer")
+    await operator.answer(row["id"], text="The answer is 42.")
+
+    stream = await task
+    types, deltas, final = [], [], None
+    async for event in stream:
+        types.append(event.type)
+        if event.type == "response.output_text.delta":
+            deltas.append(event.delta)
+        if event.type == "response.completed":
+            final = event.response
+    assert types[:2] == ["response.created", "response.in_progress"]
+    assert types[-1] == "response.completed"
+    assert "".join(deltas) == "The answer is 42."
+    assert final.output_text == "The answer is 42."
+
+
+async def test_responses_stream_tool_call(sdk, operator):
+    task = asyncio.create_task(
+        sdk.responses.create(
+            model="human-gpt",
+            input="weather?",
+            stream=True,
+            tools=[{"type": "function", "name": "get_weather", "parameters": {"type": "object"}}],
+        )
+    )
+    row = await operator.pending("/v1/responses")
+    await operator.answer(row["id"], tool_calls=[{"name": "get_weather", "arguments": {"city": "Oslo"}}])
+
+    stream = await task
+    final = None
+    types = []
+    async for event in stream:
+        types.append(event.type)
+        if event.type == "response.completed":
+            final = event.response
+    assert "response.function_call_arguments.done" in types
+    call = final.output[0]
+    assert call.type == "function_call" and call.name == "get_weather"
+    assert json.loads(call.arguments) == {"city": "Oslo"}
+
+
+async def test_responses_stream_helper(sdk, operator):
+    async def consume():
+        async with sdk.responses.stream(model="human-gpt", input="hi") as stream:
+            async for _ in stream:
+                pass
+            return await stream.get_final_response()
+
+    task = asyncio.create_task(consume())
+    row = await operator.pending("/v1/responses")
+    await operator.answer(row["id"], text="Hello from a human")
+    final = await task
+    assert final.output_text == "Hello from a human"
+
+
+async def test_vision_inputs_are_shown_to_the_operator(sdk, operator):
+    data_uri = "data:image/png;base64," + base64.b64encode(b"\x89PNG fake").decode()
+    task = asyncio.create_task(
+        sdk.chat.completions.create(
+            model="human-gpt",
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "What is in these?"},
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                        {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
+                    ],
+                }
+            ],
+        )
+    )
+    row = await operator.pending()
+    assert row["images"] == 2
+    detail = (await operator.client.get(f"/requests/{row['id']}")).json()
+    assert detail["summary"]["messages"][0]["images"] == [data_uri, "https://example.com/cat.png"]
+    await operator.answer(row["id"], text="A cat and a PNG.")
+    completion = await task
+    assert completion.usage.prompt_tokens >= 765 + 85
+
+
+@pytest.mark.parametrize(
+    ("action", "error"),
+    [("discard", openai.InternalServerError), ("timeout", openai.APIStatusError)],
+)
+async def test_release_before_answer_raises(sdk, operator, action, error):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(model="human-gpt", messages=[{"role": "user", "content": "x"}])
+    )
+    row = await operator.pending()
+    await operator.action(row["id"], action)
+    with pytest.raises(error) as exc:
+        await task
+    assert exc.value.status_code in {503, 504}
+
+
+async def test_discard_mid_stream_raises_api_error(sdk, operator):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(model="human-gpt", messages=[{"role": "user", "content": "x"}], stream=True)
+    )
+    row = await operator.pending()
+    await operator.delta(row["id"], "Partial")
+    stream = await task
+    received = []
+
+    async def read():
+        async for chunk in stream:
+            received.append(chunk.choices[0].delta.content)
+
+    reader = asyncio.create_task(read())
+    while not received:
+        await asyncio.sleep(0.01)
+    await operator.action(row["id"], "discard")
+    with pytest.raises(openai.APIError, match="discarded"):
+        await reader
+    assert received == ["Partial"]
+
+
+async def test_bad_request_is_openai_error(sdk):
+    with pytest.raises(openai.BadRequestError) as exc:
+        await sdk.chat.completions.create(model="human-gpt", messages="not a list")  # type: ignore[arg-type]
+    assert exc.value.code == "invalid_request"
+
+
+class TestAPIKey:
+    @pytest.fixture
+    def server_env(self):
+        return {"OPENAI_API_KEY": "sk-right"}
+
+    async def test_wrong_key(self, server):
+        client = openai.AsyncOpenAI(api_key="sk-wrong", base_url=server.base_url + "/v1", max_retries=0)
+        with pytest.raises(openai.AuthenticationError):
+            await client.models.list()
+
+    async def test_right_key(self, server):
+        client = openai.AsyncOpenAI(api_key="sk-right", base_url=server.base_url + "/v1", max_retries=0)
+        assert (await client.models.list()).data
+
+
+async def test_sigterm_releases_parked_client(server, sdk):
+    task = asyncio.create_task(
+        sdk.chat.completions.create(model="human-gpt", messages=[{"role": "user", "content": "x"}])
+    )
+    async with httpx.AsyncClient(base_url=server.base_url) as client:
+        for _ in range(200):
+            if (await client.get("/api/meta")).json()["pending"] == 1:
+                break
+            await asyncio.sleep(0.01)
+    server.proc.terminate()
+    with pytest.raises(openai.InternalServerError) as exc:
+        await task
+    assert exc.value.code == "server_interrupted"
+    assert server.proc.wait(timeout=5) == 0
