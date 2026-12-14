@@ -85,16 +85,17 @@ type Model struct {
 	showRaw     bool
 	viewport    viewport.Model
 
-	composer    textarea.Model
-	composing   bool
-	drafts      map[string]string
-	locked      map[string]string
-	charBufs    map[string]*CharBuffer
-	charSeq     map[string]int
-	nowFunc     func() time.Time
-	stagedCalls map[string][]openai.ToolCall
-	toolModal   toolModal
-	errorModal  errorModal
+	composer      textarea.Model
+	composing     bool
+	drafts        map[string]string
+	locked        map[string]string
+	modeOverrides map[string]string
+	charBufs      map[string]*CharBuffer
+	charSeq       map[string]int
+	nowFunc       func() time.Time
+	stagedCalls   map[string][]openai.ToolCall
+	toolModal     toolModal
+	errorModal    errorModal
 
 	deltaQueue    []deltaWork
 	deltaInFlight bool
@@ -199,6 +200,7 @@ func New(opts Options) *Model {
 		composer:       comp,
 		drafts:         map[string]string{},
 		locked:         map[string]string{},
+		modeOverrides:  map[string]string{},
 		charBufs:       map[string]*CharBuffer{},
 		charSeq:        map[string]int{},
 		nowFunc:        time.Now,
@@ -262,6 +264,7 @@ type templateSavedMsg struct {
 
 type settingsSavedMsg struct {
 	settings *client.Settings
+	toast    string
 	err      error
 }
 
@@ -590,6 +593,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.clearID != "" {
 				delete(m.drafts, msg.clearID)
 				delete(m.locked, msg.clearID)
+				delete(m.modeOverrides, msg.clearID)
 				delete(m.charBufs, msg.clearID)
 				delete(m.stagedCalls, msg.clearID)
 				if sel := m.selectedItem(); sel != nil && sel.ID == msg.clearID {
@@ -623,7 +627,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.settings = *msg.settings
 			m.applyThemeFromSettings()
 		}
-		return m, tea.Batch(m.loadMeta(), m.setToast("Settings updated", false))
+		toast := msg.toast
+		if toast == "" {
+			toast = "Settings updated"
+		}
+		return m, tea.Batch(m.loadMeta(), m.setToast(toast, false))
 
 	case modelSavedMsg:
 		if msg.err != nil {
@@ -861,6 +869,8 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openToolModal()
 	case "e":
 		return m, m.openErrorModal()
+	case "m":
+		return m, m.cycleStreamMode()
 	case "a":
 		return m, m.acceptSuggestion()
 	case "G":
@@ -1203,12 +1213,37 @@ func nextDelayPreset(cur int) int {
 	return 0
 }
 
+func (m *Model) cycleStreamMode() tea.Cmd {
+	cur := m.settings.StreamMode
+	sel := m.selectedItem()
+	if m.activeTab == tabQueue && sel != nil && sel.Stream {
+		cur = m.effectiveStreamMode(sel)
+	}
+	nextMode := nextStreamMode(cur)
+	next := m.settings
+	next.StreamMode = nextMode
+	m.settings = next
+	for _, it := range m.pending {
+		m.modeOverrides[it.ID] = nextMode
+		if nextMode != openai.ModeCharChunk {
+			delete(m.charBufs, it.ID)
+			m.charSeq[it.ID]++
+		}
+	}
+	toast := fmt.Sprintf("Stream mode: %s", nextMode)
+	if nextMode == openai.ModeCharChunk {
+		toast = fmt.Sprintf("Stream mode: char-chunk (grace %dms · 4 then D to change delay)", next.ChunkDelayMS)
+	}
+	if m.activeTab == tabQueue && sel != nil && !sel.Stream {
+		toast = fmt.Sprintf("Default stream mode: %s (current request is non-stream)", nextMode)
+	}
+	return m.saveSettingsWithToastCmd(next, toast)
+}
+
 func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "m", " ", "enter":
-		next := m.settings
-		next.StreamMode = nextStreamMode(next.StreamMode)
-		return m, m.saveSettingsCmd(next)
+		return m, m.cycleStreamMode()
 	case "+", "=":
 		next := m.settings
 		next.ChunkDelayMS = min(10000, next.ChunkDelayMS+25)
@@ -1491,12 +1526,22 @@ func (m *Model) applyThemeFromSettings() {
 	}
 }
 
+func (m *Model) effectiveStreamMode(item *client.RequestItem) string {
+	if item == nil {
+		return ""
+	}
+	if ov, ok := m.modeOverrides[item.ID]; ok && openai.ValidMode(ov) {
+		return ov
+	}
+	return item.StreamMode
+}
+
 func (m *Model) isLiveWordChunk(item *client.RequestItem) bool {
-	return item != nil && item.Stream && item.StreamMode == openai.ModeWordChunk
+	return item != nil && item.Stream && m.effectiveStreamMode(item) == openai.ModeWordChunk
 }
 
 func (m *Model) isLiveCharChunk(item *client.RequestItem) bool {
-	return item != nil && item.Stream && item.StreamMode == openai.ModeCharChunk
+	return item != nil && item.Stream && m.effectiveStreamMode(item) == openai.ModeCharChunk
 }
 
 func (m *Model) syncAndFlushCharChunk(id, val string) tea.Cmd {
@@ -1814,12 +1859,16 @@ func (m *Model) requeueCmd(id string) tea.Cmd {
 }
 
 func (m *Model) saveSettingsCmd(s client.Settings) tea.Cmd {
+	return m.saveSettingsWithToastCmd(s, "")
+}
+
+func (m *Model) saveSettingsWithToastCmd(s client.Settings, toast string) tea.Cmd {
 	c, base := m.client, m.ctx
 	return func() tea.Msg {
 		ctx, cancel := opContext(base)
 		defer cancel()
 		saved, err := c.PutSettings(ctx, s)
-		return settingsSavedMsg{settings: saved, err: err}
+		return settingsSavedMsg{settings: saved, toast: toast, err: err}
 	}
 }
 

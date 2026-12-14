@@ -282,15 +282,21 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, req *openai
 
 	for {
 		deltas, out := waiter.Drain()
+		// CharBuffer in the TUI already waits ChunkDelayMS before flushing each delta;
+		// sleeping here again would double-delay live char-chunk output.
+		liveDelay := delay
+		if row.StreamMode == openai.ModeCharChunk || s.settings().StreamMode == openai.ModeCharChunk {
+			liveDelay = 0
+		}
 		for _, d := range deltas {
 			emitted.WriteString(d)
 			if !sw.write(enc.Delta(d)) {
 				_ = s.queue.Release(row.ID, store.StateCancelled)
 				return
 			}
-			if delay > 0 {
+			if liveDelay > 0 {
 				select {
-				case <-time.After(delay):
+				case <-time.After(liveDelay):
 				case <-r.Context().Done():
 					_ = s.queue.Release(row.ID, store.StateCancelled)
 					return

@@ -65,9 +65,6 @@ func (m *Model) refreshViewport() {
 		if len(m.stagedCalls[sel.ID]) > 0 {
 			extra++
 		}
-		if m.locked[sel.ID] != "" {
-			extra++
-		}
 		compH := m.composer.Height()
 		// 2 border + 1 header + 1 replyLabel + compH + 1-line status bars
 		m.viewport.Height = max(2, paneH-4-compH-extra)
@@ -209,7 +206,7 @@ func (m *Model) renderFooter() string {
 	case m.activeTab == tabQueue && m.detailFocus:
 		hints = []string{"j/k/↑/↓", "scroll", "PgUp/Dn", "page", "g/G", "top/end", "Enter", "reply", "t", "tool", "e", "error", "Tab/Esc", "list", "?", "help"}
 	case m.activeTab == tabQueue:
-		hints = []string{"j/k", "move", "Tab", "scroll", "Enter", "reply", "t", "tool", "e", "error"}
+		hints = []string{"j/k", "move", "Tab", "scroll", "Enter", "reply", "m", "mode", "t", "tool", "e", "error"}
 		if m.detail != nil && m.detail.Suggestion != nil {
 			hints = append(hints, "a", "accept")
 		}
@@ -398,11 +395,13 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 	parts := []string{truncate(header, innerW), m.viewport.View()}
 
 	if allowCompose && sel.State == store.StatePending {
-		mode := sel.StreamMode
+		mode := m.effectiveStreamMode(sel)
 		if !sel.Stream {
 			mode = "non-stream"
 		} else if mode == openai.ModeCharChunk {
-			mode = fmt.Sprintf("char-chunk · %dms grace", m.settings.ChunkDelayMS)
+			mode = fmt.Sprintf("char-chunk · %dms grace · m mode", m.settings.ChunkDelayMS)
+		} else {
+			mode = fmt.Sprintf("%s · m mode", mode)
 		}
 		replyLabel := fmt.Sprintf("Reply (%s)", mode)
 		if m.detail != nil && m.detail.Request.ID == sel.ID {
@@ -444,21 +443,130 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 			))
 		}
 		if locked := m.locked[sel.ID]; locked != "" {
-			clean := strings.ReplaceAll(locked, "\n", " ")
-			maxRunes := max(16, innerW-8)
-			if len([]rune(clean)) > maxRunes {
-				r := []rune(clean)
-				clean = "…" + string(r[len(r)-(maxRunes-1):])
-			}
-			parts = append(parts, m.theme.lockedBox.Width(innerW).Render("Sent: "+clean))
+			parts = append(parts, m.renderInlineComposer(locked, innerW, m.composer.Height()))
+		} else {
+			parts = append(parts, m.composer.View())
 		}
-		parts = append(parts, m.composer.View())
 	}
 
 	return m.theme.paneStyle(m.composing || m.detailFocus).
 		Width(max(16, w-2)).
 		Height(max(4, h-2)).
 		Render(strings.Join(parts, "\n"))
+}
+
+// renderInlineComposer renders locked (already-sent) text highlighted in-place
+// with the still-editable composer tail continuing right after it.
+func (m *Model) renderInlineComposer(locked string, width, height int) string {
+	width = max(8, width)
+	height = max(1, height)
+
+	var visualLines []string
+	var lineOut strings.Builder
+	var sentBuf strings.Builder
+	var plainBuf strings.Builder
+	col := 0
+	lineHasContent := false
+
+	flushSent := func() {
+		if sentBuf.Len() > 0 {
+			lineOut.WriteString(m.theme.sentInline.Render(sentBuf.String()))
+			sentBuf.Reset()
+		}
+	}
+	flushPlain := func() {
+		if plainBuf.Len() > 0 {
+			lineOut.WriteString(m.theme.itemNormal.Render(plainBuf.String()))
+			plainBuf.Reset()
+		}
+	}
+	commitLine := func() {
+		flushSent()
+		flushPlain()
+		visualLines = append(visualLines, lineOut.String())
+		lineOut.Reset()
+		col = 0
+		lineHasContent = false
+	}
+
+	for _, r := range locked {
+		if r == '\n' {
+			if !lineHasContent {
+				// Highlight empty sent lines so sent blanks stay visible.
+				sentBuf.WriteRune(' ')
+			}
+			commitLine()
+			continue
+		}
+		txt := string(r)
+		if r == '\t' {
+			txt = "  "
+		}
+		rw := max(1, lipgloss.Width(txt))
+		if col+rw > width && col > 0 {
+			commitLine()
+		}
+		sentBuf.WriteString(txt)
+		col += rw
+		lineHasContent = true
+	}
+	flushSent()
+
+	editable := m.composer.Value()
+	curLine := m.composer.Line()
+	li := m.composer.LineInfo()
+	curCol := li.StartColumn + li.ColumnOffset
+	cursorStyle := lipgloss.NewStyle().Reverse(true)
+	cursorRow := max(0, len(visualLines))
+
+	editLines := strings.Split(editable, "\n")
+	for lineIdx, lineStr := range editLines {
+		runes := []rune(lineStr)
+		for runeIdx, r := range runes {
+			txt := string(r)
+			if r == '\t' {
+				txt = "  "
+			}
+			rw := max(1, lipgloss.Width(txt))
+			if col+rw > width && col > 0 {
+				commitLine()
+			}
+			if m.composing && lineIdx == curLine && runeIdx == curCol {
+				cursorRow = len(visualLines)
+				flushPlain()
+				lineOut.WriteString(cursorStyle.Render(txt))
+			} else {
+				plainBuf.WriteString(txt)
+			}
+			col += rw
+			lineHasContent = true
+		}
+		if m.composing && lineIdx == curLine && curCol >= len(runes) {
+			if col+1 > width && col > 0 {
+				commitLine()
+			}
+			cursorRow = len(visualLines)
+			flushPlain()
+			lineOut.WriteString(cursorStyle.Render(" "))
+			col++
+			lineHasContent = true
+		}
+		if lineIdx < len(editLines)-1 {
+			commitLine()
+		}
+	}
+	commitLine()
+
+	start := 0
+	if cursorRow >= height {
+		start = cursorRow - height + 1
+	}
+	end := min(len(visualLines), start+height)
+	visible := append([]string(nil), visualLines[start:end]...)
+	for len(visible) < height {
+		visible = append(visible, "")
+	}
+	return strings.Join(visible, "\n")
 }
 
 func (m *Model) renderDetailContent(w int) string {
@@ -653,7 +761,7 @@ func (m *Model) renderHelpModal() string {
 		"HumanGPT TUI Help",
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
-		"Queue:         j/k move · Tab/l scroll · Enter reply · t tool · e error · a/y/o/d/x",
+		"Queue:         j/k move · Tab/l scroll · Enter reply · m mode · t tool · e error · a/y/d/x",
 		"Scroll pane:   j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · Tab/Esc back",
 		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T template · Ctrl+G JSON · Esc exit",
 		"Tool modal:    Enter form · Tab scroll desc · g gen · Ctrl+J raw · Ctrl+E $EDITOR",

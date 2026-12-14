@@ -176,14 +176,25 @@ func TestLiveWordChunkStreamingFlow(t *testing.T) {
 		t.Fatalf("expected claimed by alice, got %+v", row.ClaimedBy)
 	}
 
-	// Typing "Hello " locks "Hello" and sends it via /delta.
+	// Typing "Hello " locks "Hello" inline and sends it via /delta.
 	h.sendRunes("Hello ")
 	if got := h.m.locked[row.ID]; got != "Hello" {
 		t.Fatalf("locked prefix = %q, want Hello", got)
 	}
-	if !strings.Contains(h.m.View(), "Sent: Hello") {
-		t.Fatalf("expected locked box in view:\n%s", h.m.View())
+	view := h.m.View()
+	if strings.Contains(view, "Sent: Hello") {
+		t.Fatalf("did not expect separate Sent: bar above composer:\n%s", view)
 	}
+	if !strings.Contains(view, "Hello") {
+		t.Fatalf("expected inline locked text in view:\n%s", view)
+	}
+	// Backspacing the remaining trailing space cannot modify locked "Hello".
+	h.sendKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	h.sendKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	if h.m.locked[row.ID] != "Hello" {
+		t.Fatalf("expected locked text to stay immutable after backspace, got %q", h.m.locked[row.ID])
+	}
+	h.sendRunes(" ")
 
 	// Type remaining word and submit with Ctrl+S.
 	h.sendRunes("world")

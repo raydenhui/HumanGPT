@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/raydenhui/HumanGPT/internal/client"
 	"github.com/raydenhui/HumanGPT/internal/config"
@@ -313,4 +314,146 @@ func TestCopyImagePreviewExportAndResend(t *testing.T) {
 		t.Fatalf("expected resent request in Queue, got pending=%d", len(h.m.pending))
 	}
 	_ = h.c.Discard(t.Context(), h.m.pending[0].ID)
+}
+
+func TestSwitchStreamModeInQueueAndSettingsAppliesToParkedRequest(t *testing.T) {
+	h := newTUIHarness(t)
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"park first"}],"stream":true}`)
+	defer func() {
+		if len(h.m.pending) > 0 {
+			_ = h.c.Discard(t.Context(), h.m.pending[0].ID)
+		}
+		(<-ch).Body.Close()
+	}()
+	h.drive(h.m.Init())
+
+	if len(h.m.pending) != 1 {
+		t.Fatalf("expected 1 pending request, got %d", len(h.m.pending))
+	}
+	if !strings.Contains(h.m.View(), "Reply (word-chunk") {
+		t.Fatalf("expected initial Reply (word-chunk label:\n%s", h.m.View())
+	}
+
+	// Press 'm' directly in Queue -> parked request switches immediately to char-chunk.
+	h.sendKey(keyChar("m"))
+	if got := h.m.effectiveStreamMode(&h.m.pending[0]); got != "char-chunk" {
+		t.Fatalf("effectiveStreamMode=%q, want char-chunk", got)
+	}
+	if h.m.settings.StreamMode != "char-chunk" || !strings.Contains(h.m.View(), "Reply (char-chunk") {
+		t.Fatalf("expected parked request view updated to char-chunk:\n%s", h.m.View())
+	}
+
+	// Press 'm' again -> once.
+	h.sendKey(keyChar("m"))
+	if got := h.m.effectiveStreamMode(&h.m.pending[0]); got != "once" {
+		t.Fatalf("effectiveStreamMode=%q, want once", got)
+	}
+	if !strings.Contains(h.m.View(), "Reply (once") {
+		t.Fatalf("expected parked request view updated to once:\n%s", h.m.View())
+	}
+
+	// Switch in Settings ('4' -> 'm') and go back to Queue ('1') -> applies to already-parked request.
+	h.sendKey(keyChar("4"))
+	h.sendKey(keyChar("m"))
+	h.sendKey(keyChar("1"))
+	if got := h.m.effectiveStreamMode(&h.m.pending[0]); got != "word-chunk" {
+		t.Fatalf("after Settings m, effectiveStreamMode=%q, want word-chunk", got)
+	}
+	if !strings.Contains(h.m.View(), "Reply (word-chunk") {
+		t.Fatalf("expected parked request view updated to word-chunk:\n%s", h.m.View())
+	}
+}
+
+func TestInlineLockedComposerHighlightsSpacesAndBlocksEdit(t *testing.T) {
+	for _, name := range []string{"dark", "light", "high-contrast"} {
+		th := newThemeByName(name)
+		if _, noBg := th.sentInline.GetBackground().(lipgloss.NoColor); noBg {
+			t.Fatalf("theme %q sentInline must set a background color to highlight spaces", name)
+		}
+	}
+
+	h := newTUIHarness(t)
+	h.drive(h.m.Init())
+
+	// Direct layout check for spaces, blank lines, and wrapping in renderInlineComposer.
+	h.m.composing = true
+	h.m.composer.SetValue("next")
+	h.m.composer.CursorEnd()
+	rendered := h.m.renderInlineComposer("Hello ", 30, 4)
+	if gotH := lipgloss.Height(rendered); gotH != 4 {
+		t.Fatalf("inline composer height=%d, want 4", gotH)
+	}
+	firstLine := strings.Split(rendered, "\n")[0]
+	if !strings.Contains(firstLine, "Hello next") {
+		t.Fatalf("expected locked space and editable tail on same line, got %q", firstLine)
+	}
+
+	renderedBlank := h.m.renderInlineComposer("Line 1\n\ntail ", 30, 4)
+	if gotH := lipgloss.Height(renderedBlank); gotH != 4 {
+		t.Fatalf("inline blank composer height=%d, want 4", gotH)
+	}
+	blankLines := strings.Split(renderedBlank, "\n")
+	if !strings.Contains(blankLines[0], "Line 1") || blankLines[1] != " " || !strings.Contains(blankLines[2], "tail next") {
+		t.Fatalf("unexpected blank-line inline composer lines: %q", blankLines)
+	}
+
+	longLocked := strings.Repeat("word ", 40)
+	h.m.composer.SetValue(strings.Repeat("edit ", 20))
+	h.m.composer.CursorEnd()
+	if gotH := lipgloss.Height(h.m.renderInlineComposer(longLocked, 24, 4)); gotH != 4 {
+		t.Fatalf("wrapped inline composer height=%d, want 4", gotH)
+	}
+	h.m.composing = false
+	h.m.composer.Blur()
+	h.m.composer.SetValue("")
+
+	// End-to-end char-chunk flow: press 'm' in Queue, configure 300ms grace delay, type & lock "hi ".
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"inline char-chunk"}],"stream":true}`)
+	h.drive(h.m.loadRequests(false))
+	id := h.m.pending[0].ID
+
+	// Configure Settings delay=300ms, then press 'm' in Queue to switch parked request to char-chunk.
+	h.sendKey(keyChar("4"))
+	h.sendKey(keyChar("D")) // 150
+	h.sendKey(keyChar("D")) // 300
+	h.sendKey(keyChar("1"))
+	h.sendKey(keyChar("m")) // word-chunk -> char-chunk
+
+	now := time.Unix(2000, 0)
+	h.m.nowFunc = func() time.Time { return now }
+
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendRunes("hi ")
+	now = now.Add(310 * time.Millisecond)
+	_, cmd := h.m.Update(charFlushMsg{requestID: id, seq: h.m.charSeq[id]})
+	h.drive(cmd)
+
+	if h.m.locked[id] != "hi " || h.m.composer.Value() != "" {
+		t.Fatalf("expected 'hi ' locked and editable empty, got locked=%q tail=%q", h.m.locked[id], h.m.composer.Value())
+	}
+
+	// Type editable text right after locked space and verify inline display & immutable locked prefix.
+	h.sendRunes("there")
+	view := h.m.View()
+	if strings.Contains(view, "Sent: hi") {
+		t.Fatalf("did not expect separate Sent: box:\n%s", view)
+	}
+	if !strings.Contains(view, "hi there") {
+		t.Fatalf("expected inline 'hi there' in composer:\n%s", view)
+	}
+
+	for i := 0; i < 10; i++ {
+		h.sendKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	if h.m.locked[id] != "hi " {
+		t.Fatalf("backspace should not edit locked 'hi ', got %q", h.m.locked[id])
+	}
+
+	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	resp := <-ch
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(raw), `"content":"hi "`) {
+		t.Fatalf("expected streamed 'hi ' chunk in SSE:\n%s", string(raw))
+	}
 }
