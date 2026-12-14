@@ -166,8 +166,8 @@ func Load(dotenvPath string, lookup func(string) (string, bool)) (*Config, error
 
 // Validate checks values that flags may have changed.
 func (c *Config) Validate() error {
-	if c.StreamMode != "word-chunk" && c.StreamMode != "once" {
-		return fmt.Errorf("MOCK_STREAM_MODE must be word-chunk or once, got %q", c.StreamMode)
+	if c.StreamMode != "word-chunk" && c.StreamMode != "char-chunk" && c.StreamMode != "once" {
+		return fmt.Errorf("MOCK_STREAM_MODE must be word-chunk, char-chunk, or once, got %q", c.StreamMode)
 	}
 	if c.Port < 0 || c.Port > 65535 {
 		return fmt.Errorf("PORT must be 0-65535, got %d", c.Port)

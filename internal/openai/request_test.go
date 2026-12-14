@@ -201,3 +201,15 @@ func TestErrorPayload(t *testing.T) {
 		t.Fatal("constructor fields")
 	}
 }
+
+func TestValidModeAcceptsCharChunk(t *testing.T) {
+	for _, mode := range []string{ModeWordChunk, ModeCharChunk, ModeOnce} {
+		if !ValidMode(mode) {
+			t.Fatalf("ValidMode(%q) = false, want true", mode)
+		}
+	}
+	req := mustChat(t, `{"model":"m","stream_mode":"char-chunk","messages":[]}`)
+	if req.StreamMode != ModeCharChunk {
+		t.Fatalf("StreamMode=%q, want char-chunk", req.StreamMode)
+	}
+}

@@ -258,3 +258,16 @@ func TestHubDropsOldestForSlowSubscriber(t *testing.T) {
 		t.Fatal("unsubscribe")
 	}
 }
+
+func TestSetTimeoutUpdatesNewlySubmittedRequests(t *testing.T) {
+	q, _, _ := setup(t, time.Hour)
+	q.SetTimeout(30 * time.Millisecond)
+	if got := q.Timeout(); got != 30*time.Millisecond {
+		t.Fatalf("Timeout=%v, want 30ms", got)
+	}
+	w := submit(t, q, "req_to", false)
+	_, out := waitOutcome(t, w)
+	if out.State != store.StateTimedOut {
+		t.Fatalf("State=%q, want timed_out", out.State)
+	}
+}

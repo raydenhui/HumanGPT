@@ -60,9 +60,10 @@ func (s *Server) handleV1(parse func([]byte) (*openai.Request, *openai.APIError)
 			return
 		}
 
+		cfgSettings := s.settings()
 		mode := req.StreamMode
 		if mode == "" {
-			mode = s.settings().StreamMode
+			mode = cfgSettings.StreamMode
 		}
 		var compact bytes.Buffer
 		if json.Compact(&compact, raw) != nil {
@@ -82,8 +83,8 @@ func (s *Server) handleV1(parse func([]byte) (*openai.Request, *openai.APIError)
 			}
 		}
 
-		if s.rules != nil {
-			res := s.rules.Match(req)
+		if eng := s.currentRules(); eng != nil && !cfgSettings.RulesPaused {
+			res := eng.Match(req)
 			if res != nil && res.Mode == rules.ModeAuto {
 				if res.DelayMS > 0 {
 					select {
@@ -102,7 +103,7 @@ func (s *Server) handleV1(parse func([]byte) (*openai.Request, *openai.APIError)
 				}
 			}
 			if res == nil {
-				switch s.rules.UnmatchedMode() {
+				switch eng.UnmatchedMode() {
 				case rules.UnmatchedError:
 					s.serveImmediateError(w, req, row, &openai.InjectError{
 						Status:  http.StatusServiceUnavailable,
@@ -112,7 +113,7 @@ func (s *Server) handleV1(parse func([]byte) (*openai.Request, *openai.APIError)
 					})
 					return
 				case rules.UnmatchedDefault:
-					ans := openai.Answer{Text: s.rules.DefaultReply()}
+					ans := openai.Answer{Text: eng.DefaultReply()}
 					_ = ans.Normalize()
 					s.serveImmediateAnswer(w, r, req, row, ans, "rule:default", 0)
 					return
@@ -171,7 +172,7 @@ func (s *Server) serveImmediateAnswer(
 	sw := newSSEWriter(w)
 	enc := openai.NewStream(req.Endpoint, meta, req.IncludeUsage)
 	if delay > 0 && ans.Text != "" {
-		if !streamChunks(r.Context(), sw, enc, ans.Text, delay) {
+		if !streamChunks(r.Context(), sw, enc, ans.Text, row.StreamMode, delay) {
 			return
 		}
 	}
@@ -305,7 +306,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, req *openai
 				}
 				if effDelay > 0 && out.Answer.Text != "" {
 					if rem := openai.MissingSuffix(emitted.String(), out.Answer.Text); rem != "" {
-						if !streamChunks(r.Context(), sw, enc, rem, effDelay) {
+						if !streamChunks(r.Context(), sw, enc, rem, row.StreamMode, effDelay) {
 							return
 						}
 					}
@@ -339,8 +340,12 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, req *openai
 	}
 }
 
-func streamChunks(ctx context.Context, sw *sseWriter, enc openai.Stream, text string, delay time.Duration) bool {
-	for _, chunk := range splitWordChunks(text) {
+func streamChunks(ctx context.Context, sw *sseWriter, enc openai.Stream, text, mode string, delay time.Duration) bool {
+	chunks := splitWordChunks(text)
+	if mode == openai.ModeCharChunk {
+		chunks = splitCharChunks(text)
+	}
+	for _, chunk := range chunks {
 		if !sw.write(enc.Delta(chunk)) {
 			return false
 		}
@@ -353,6 +358,14 @@ func streamChunks(ctx context.Context, sw *sseWriter, enc openai.Stream, text st
 		}
 	}
 	return true
+}
+
+func splitCharChunks(s string) []string {
+	var chunks []string
+	for _, r := range s {
+		chunks = append(chunks, string(r))
+	}
+	return chunks
 }
 
 func splitWordChunks(s string) []string {

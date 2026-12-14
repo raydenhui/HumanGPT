@@ -66,10 +66,37 @@ func New(cfg *config.Config, st *store.Store, version string) (*Server, error) {
 		return nil, err
 	}
 	hub := queue.NewHub()
-	return &Server{
+	s := &Server{
 		cfg: cfg, store: st, hub: hub, rules: eng, player: player, recorder: recorder,
 		version: version, models: models, queue: queue.New(st, hub, cfg.RequestTimeout),
-	}, nil
+	}
+	if raw := s.store.GetSetting(settingRequestTimeoutS, ""); raw != "" {
+		if timeoutS, err := strconv.Atoi(raw); err == nil && timeoutS >= 0 {
+			s.queue.SetTimeout(time.Duration(timeoutS) * time.Second)
+		}
+	}
+	return s, nil
+}
+
+func (s *Server) currentRules() *rules.Engine {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.rules
+}
+
+func (s *Server) reloadRules() (int, int, error) {
+	path := strings.TrimSpace(s.cfg.RulesFile)
+	if path == "" {
+		return 0, 0, errors.New("no --rules / RULES_FILE configured")
+	}
+	eng, err := rules.Load(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.mu.Lock()
+	s.rules = eng
+	s.mu.Unlock()
+	return eng.RuleCount(), eng.AutoCount(), nil
 }
 
 // Queue exposes the queue, for an in-process operator UI and for tests.
@@ -238,16 +265,29 @@ func storeError(w http.ResponseWriter, err error) {
 // ---------------------------------------------------------------- settings
 
 const (
-	settingStreamMode = "stream_mode"
-	settingChunkDelay = "stream_chunk_delay_ms"
-	settingAPIKey     = "api_key"
+	settingStreamMode      = "stream_mode"
+	settingChunkDelay      = "stream_chunk_delay_ms"
+	settingAPIKey          = "api_key"
+	settingRequestTimeoutS = "request_timeout_s"
+	settingTheme           = "theme"
+	settingBell            = "bell"
+	settingRulesPaused     = "rules_paused"
 )
+
+// ValidTheme reports whether name is a supported TUI theme preset.
+func ValidTheme(name string) bool {
+	return name == "dark" || name == "light" || name == "high-contrast"
+}
 
 // Settings are the defaults the operator can change at run time.
 type Settings struct {
-	StreamMode   string `json:"stream_mode"`
-	ChunkDelayMS int    `json:"stream_chunk_delay_ms"`
-	APIKey       string `json:"api_key"`
+	StreamMode      string `json:"stream_mode"`
+	ChunkDelayMS    int    `json:"stream_chunk_delay_ms"`
+	APIKey          string `json:"api_key"`
+	RequestTimeoutS int    `json:"request_timeout_s"`
+	Theme           string `json:"theme"`
+	Bell            bool   `json:"bell"`
+	RulesPaused     bool   `json:"rules_paused"`
 }
 
 func (s *Server) effectiveAPIKey() string {
@@ -263,7 +303,25 @@ func (s *Server) settings() Settings {
 	if err != nil || delay < 0 {
 		delay = int(s.cfg.ChunkDelay / time.Millisecond)
 	}
-	return Settings{StreamMode: mode, ChunkDelayMS: delay, APIKey: s.effectiveAPIKey()}
+	timeoutS, err := strconv.Atoi(s.store.GetSetting(settingRequestTimeoutS, ""))
+	if err != nil || timeoutS < 0 {
+		timeoutS = int(s.cfg.RequestTimeout / time.Second)
+	}
+	themeName := s.store.GetSetting(settingTheme, "dark")
+	if !ValidTheme(themeName) {
+		themeName = "dark"
+	}
+	bell := s.store.GetSetting(settingBell, "") == "true"
+	rulesPaused := s.store.GetSetting(settingRulesPaused, "") == "true"
+	return Settings{
+		StreamMode:      mode,
+		ChunkDelayMS:    delay,
+		APIKey:          s.effectiveAPIKey(),
+		RequestTimeoutS: timeoutS,
+		Theme:           themeName,
+		Bell:            bell,
+		RulesPaused:     rulesPaused,
+	}
 }
 
 // ---------------------------------------------------------------- models

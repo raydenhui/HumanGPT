@@ -127,22 +127,34 @@ func New(s *store.Store, hub *Hub, timeout time.Duration) *Queue {
 }
 
 // Timeout is the configured wait limit.
-func (q *Queue) Timeout() time.Duration { return q.timeout }
+func (q *Queue) Timeout() time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.timeout
+}
+
+// SetTimeout updates the wait limit applied to newly submitted requests.
+func (q *Queue) SetTimeout(d time.Duration) {
+	q.mu.Lock()
+	q.timeout = d
+	q.mu.Unlock()
+}
 
 // Submit stores a new pending request and parks it.
 func (q *Queue) Submit(r *store.Request) (*Waiter, error) {
 	w := newWaiter()
 	q.mu.Lock()
+	timeout := q.timeout
 	q.waiters[r.ID] = w
 	q.mu.Unlock()
 	if err := q.store.CreateRequest(r); err != nil {
 		q.forget(r.ID)
 		return nil, err
 	}
-	if q.timeout > 0 {
+	if timeout > 0 {
 		id := r.ID
 		w.mu.Lock()
-		w.timer = time.AfterFunc(q.timeout, func() { _ = q.Release(id, store.StateTimedOut) })
+		w.timer = time.AfterFunc(timeout, func() { _ = q.Release(id, store.StateTimedOut) })
 		w.mu.Unlock()
 	}
 	q.hub.Publish(Event{Type: "request.created", ID: r.ID, State: store.StatePending})

@@ -33,6 +33,7 @@ func (s *Server) operatorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/templates/{name}", s.apiDeleteTemplate)
 	mux.HandleFunc("GET /api/settings", s.apiGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.apiPutSettings)
+	mux.HandleFunc("POST /api/rules/reload", s.apiReloadRules)
 	mux.HandleFunc("GET /api/models", s.apiListModels)
 	mux.HandleFunc("PUT /api/models/{id...}", s.apiSaveModel)
 	mux.HandleFunc("DELETE /api/models/{id...}", s.apiDeleteModel)
@@ -74,6 +75,8 @@ type Meta struct {
 	TimeoutS      int          `json:"request_timeout_s"`
 	OperatorCount int          `json:"operators"`
 	AutoRules     int          `json:"auto_rules"`
+	RulesFile     string       `json:"rules_file,omitempty"`
+	RulesPaused   bool         `json:"rules_paused"`
 }
 
 func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
@@ -86,11 +89,12 @@ func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
 	if s.effectiveAPIKey() != "" {
 		mode = "fixed"
 	}
+	st := s.settings()
 	writeJSON(w, http.StatusOK, Meta{
 		Version: s.version, APIBaseURL: fmt.Sprintf("%s://%s/v1", scheme, r.Host), Pending: pending,
-		Models: s.Catalog(), Settings: s.settings(), APIKeyMode: mode,
+		Models: s.Catalog(), Settings: st, APIKeyMode: mode,
 		TimeoutS: int(s.queue.Timeout().Seconds()), OperatorCount: s.hub.Subscribers(),
-		AutoRules: s.rules.AutoCount(),
+		AutoRules: s.currentRules().AutoCount(), RulesFile: s.cfg.RulesFile, RulesPaused: st.RulesPaused,
 	})
 }
 
@@ -155,9 +159,9 @@ func (s *Server) apiGetRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if row.State == store.StatePending {
 		d.Emitted = s.queue.Emitted(row.ID)
-		if s.rules != nil {
+		if eng := s.currentRules(); eng != nil && !s.settings().RulesPaused {
 			probe := &openai.Request{Endpoint: row.Endpoint, Model: row.Model, Summary: d.Summary}
-			if res := s.rules.Match(probe); res != nil && res.Mode == rules.ModeSuggest {
+			if res := eng.Match(probe); res != nil && res.Mode == rules.ModeSuggest {
 				d.Suggestion = res.Suggestion
 			}
 		}
@@ -378,21 +382,49 @@ func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !openai.ValidMode(in.StreamMode) {
-		badRequest(w, "stream_mode must be word-chunk or once")
+		badRequest(w, "stream_mode must be word-chunk, char-chunk, or once")
 		return
 	}
 	if in.ChunkDelayMS < 0 || in.ChunkDelayMS > 10000 {
 		badRequest(w, "stream_chunk_delay_ms must be between 0 and 10000")
 		return
 	}
+	if in.RequestTimeoutS < 0 || in.RequestTimeoutS > 86400 {
+		badRequest(w, "request_timeout_s must be between 0 and 86400")
+		return
+	}
+	if in.Theme == "" {
+		in.Theme = cur.Theme
+	}
+	if !ValidTheme(in.Theme) {
+		badRequest(w, "theme must be dark, light, or high-contrast")
+		return
+	}
 	in.APIKey = strings.TrimSpace(in.APIKey)
 	_ = s.store.SetSetting(settingStreamMode, in.StreamMode)
 	_ = s.store.SetSetting(settingChunkDelay, strconv.Itoa(in.ChunkDelayMS))
+	if in.RequestTimeoutS != cur.RequestTimeoutS {
+		_ = s.store.SetSetting(settingRequestTimeoutS, strconv.Itoa(in.RequestTimeoutS))
+		s.queue.SetTimeout(time.Duration(in.RequestTimeoutS) * time.Second)
+	}
+	_ = s.store.SetSetting(settingTheme, in.Theme)
+	_ = s.store.SetSetting(settingBell, strconv.FormatBool(in.Bell))
+	_ = s.store.SetSetting(settingRulesPaused, strconv.FormatBool(in.RulesPaused))
 	if in.APIKey != cur.APIKey {
 		_ = s.store.SetSetting(settingAPIKey, in.APIKey)
 	}
 	s.hub.Publish(queue.Event{Type: "settings.updated"})
 	writeJSON(w, http.StatusOK, s.settings())
+}
+
+func (s *Server) apiReloadRules(w http.ResponseWriter, _ *http.Request) {
+	total, auto, err := s.reloadRules()
+	if err != nil {
+		badRequest(w, "%s", err.Error())
+		return
+	}
+	s.hub.Publish(queue.Event{Type: "settings.updated"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rules": total, "auto_rules": auto})
 }
 
 // ---------------------------------------------------------------- models
