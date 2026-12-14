@@ -308,6 +308,8 @@ def responses_chunks(
 
 def responses_events(
     envelope: ResponsesEnvelope,
+    *,
+    item_id: str | None = None,
 ) -> tuple[list[tuple[str, dict[str, Any]]], str, str]:
     """Return the (event-name, payload) list for a Responses stream.
 
@@ -317,9 +319,10 @@ def responses_events(
 
     Returns ``(events, item_id, text)`` where ``events`` contains the
     prefix + suffix (the ``output_text.delta`` events are *not* included —
-    the caller injects those as they stream).
+    the caller injects those as they stream). Pass ``item_id`` so a suffix
+    built later points at the same message item as the prefix.
     """
-    item_id = f"msg_{uuid.uuid4().hex[:8]}"
+    item_id = item_id or f"msg_{uuid.uuid4().hex[:8]}"
     text = envelope.output[0]["content"][0]["text"]
     base = _response_base(envelope)
 
@@ -379,3 +382,62 @@ def responses_events(
         ),
     ]
     return events, item_id, text
+
+
+def responses_function_call_events(
+    item: dict[str, Any],
+    output_index: int = 0,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return the (event-name, payload) list that streams one ``function_call`` item.
+
+    Order matches the OpenAI Responses API: item added (empty arguments) →
+    arguments delta → arguments done → item done. The caller wraps these in
+    ``response.created``/``response.completed``.
+    """
+    item_id = item.get("id", "")
+    arguments = item.get("arguments", "") or ""
+    events: list[tuple[str, dict[str, Any]]] = [
+        (
+            "response.output_item.added",
+            {
+                "type": "response.output_item.added",
+                "output_index": output_index,
+                "item": {**item, "arguments": "", "status": "in_progress"},
+            },
+        ),
+    ]
+    if arguments:
+        events.append(
+            (
+                "response.function_call_arguments.delta",
+                {
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": item_id,
+                    "output_index": output_index,
+                    "delta": arguments,
+                },
+            )
+        )
+    events.extend(
+        [
+            (
+                "response.function_call_arguments.done",
+                {
+                    "type": "response.function_call_arguments.done",
+                    "item_id": item_id,
+                    "output_index": output_index,
+                    "name": item.get("name", ""),
+                    "arguments": arguments,
+                },
+            ),
+            (
+                "response.output_item.done",
+                {
+                    "type": "response.output_item.done",
+                    "output_index": output_index,
+                    "item": {**item, "status": "completed"},
+                },
+            ),
+        ]
+    )
+    return events

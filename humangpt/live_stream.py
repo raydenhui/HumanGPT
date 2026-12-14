@@ -37,6 +37,7 @@ from .sse import (
     format_sse,
     format_sse_event,
     responses_events,
+    responses_function_call_events,
 )
 
 
@@ -172,19 +173,42 @@ async def stream_responses_live(
     else:
         final = _responses_envelope(row, emitted_text)
     final_env = ResponsesEnvelope.model_validate(final)
+    completed = format_sse_event(
+        "response.completed", {"type": "response.completed", "response": final_env.model_dump()}
+    )
+
+    call = next((o for o in final_env.output if o.get("type") == "function_call"), None)
+    if call is not None:
+        # A tool-call answer has no output_text. Words the operator already
+        # streamed are closed out as their own message item first.
+        output_index = 0
+        if prefix_sent:
+            typed = ResponsesEnvelope.model_validate(_responses_envelope(row, emitted_text))
+            events, _, _ = responses_events(typed, item_id=item_id)
+            for name, payload in events[4:]:
+                yield format_sse_event(name, payload)
+            output_index = 1
+        else:
+            for name, payload in prefix[:2]:
+                yield format_sse_event(name, payload)
+        for name, payload in responses_function_call_events(call, output_index):
+            yield format_sse_event(name, payload)
+        yield completed
+        return
+
     text = final_env.output[0]["content"][0]["text"]
 
     if not prefix_sent:
         # No live deltas at all (once-mode with empty text edge, or the
         # operator answered without typing): emit the full sequence now.
-        events, _, _ = responses_events(final_env)
+        events, _, _ = responses_events(final_env, item_id=item_id)
         for name, payload in events[:4]:
             yield format_sse_event(name, payload)
         if text:
             yield _responses_delta_frame(item_id, text)
         for name, payload in events[4:]:
             yield format_sse_event(name, payload)
-        yield format_sse_event("response.completed", {"type": "response.completed", "response": final_env.model_dump()})
+        yield completed
         return
 
     # Reconcile: emit any not-yet-streamed suffix so the client's accumulated
@@ -194,10 +218,10 @@ async def stream_responses_live(
         yield _responses_delta_frame(item_id, remainder)
 
     # Live deltas were already streamed; emit the suffix + completed.
-    events, _, _ = responses_events(final_env)
+    events, _, _ = responses_events(final_env, item_id=item_id)
     for name, payload in events[4:]:
         yield format_sse_event(name, payload)
-    yield format_sse_event("response.completed", {"type": "response.completed", "response": final_env.model_dump()})
+    yield completed
 
 
 def _missing_suffix(emitted: str, full: str) -> str:
