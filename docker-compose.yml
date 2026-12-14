@@ -1,0 +1,36 @@
+services:
+  server:
+    build: .
+    # image: ghcr.io/raydenhui/humangpt:latest
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      DB_PATH: /data/humangpt.db
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
+      MOCK_REQUEST_TIMEOUT_S: ${MOCK_REQUEST_TIMEOUT_S:-600}
+      MOCK_STREAM_MODE: ${MOCK_STREAM_MODE:-word-chunk}
+      MOCK_STREAM_CHUNK_DELAY_MS: ${MOCK_STREAM_CHUNK_DELAY_MS:-0}
+      RULES_FILE: ${RULES_FILE:-}
+    volumes:
+      - humangpt-data:/data
+    restart: unless-stopped
+
+  tui:
+    profiles: ["tui"]
+    build: .
+    # image: ghcr.io/raydenhui/humangpt:latest
+    command: ["attach", "http://server:8000"]
+    environment:
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
+      HUMANGPT_OPERATOR: ${HUMANGPT_OPERATOR:-}
+      TERM: ${TERM:-xterm-256color}
+    stdin_open: true
+    tty: true
+    depends_on:
+      - server
+
+volumes:
+  humangpt-data: {}
