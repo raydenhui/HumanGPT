@@ -18,7 +18,6 @@ const (
 )
 
 type errorModal struct {
-	open      bool
 	step      int
 	requestID string
 	idx       int
@@ -169,8 +168,8 @@ func (m *Model) openErrorModal() tea.Cmd {
 	m.clearSelection()
 	m.composing = false
 	m.composer.Blur()
+	m.modal = modalError
 	m.errorModal = errorModal{
-		open:      true,
 		step:      errorStepPresets,
 		requestID: sel.ID,
 		idx:       0,
@@ -198,7 +197,7 @@ func (m *Model) handleErrorModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	maxIdx := len(errorPresets) // extra item at end: "[9] Custom error / chunk delay..."
 	switch msg.String() {
 	case "esc", "q":
-		m.errorModal.open = false
+		m.closeModal(modalError)
 		return m, nil
 	case "j", "down":
 		if m.errorModal.idx < maxIdx {
@@ -272,7 +271,7 @@ func (m *Model) submitCustomError() (tea.Model, tea.Cmd) {
 		if strings.TrimSpace(text) == "" {
 			text = "Delayed stream reply from HumanGPT."
 		}
-		m.errorModal.open = false
+		m.closeModal(modalError)
 		m.dropQueuedFor(id)
 		return m, m.sendAnswerInput(id, client.AnswerInput{
 			Text:         text,
@@ -284,7 +283,7 @@ func (m *Model) submitCustomError() (tea.Model, tea.Cmd) {
 	if err != nil || status < 400 || status > 599 {
 		return m, m.setToast("HTTP status must be between 400 and 599", true)
 	}
-	m.errorModal.open = false
+	m.closeModal(modalError)
 	m.dropQueuedFor(id)
 	return m, m.injectErrorCmd(id, client.ErrorInput{
 		Status:      status,
@@ -300,7 +299,7 @@ func (m *Model) applyErrorPreset(idx int) (tea.Model, tea.Cmd) {
 	}
 	id := m.errorModal.requestID
 	draft := m.drafts[id]
-	m.errorModal.open = false
+	m.closeModal(modalError)
 	m.dropQueuedFor(id)
 	return m, errorPresets[idx].apply(m, id, draft)
 }

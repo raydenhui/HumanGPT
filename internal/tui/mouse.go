@@ -204,7 +204,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleMouseWheel(px, py, dir int) (tea.Model, tea.Cmd) {
-	if m.toolModal.open {
+	if m.modal == modalTool {
 		if m.zones.inRect("tool:list", px, py) && m.toolModal.step == toolStepPicker {
 			next := clampIdx(m.toolModal.pickerIdx+dir, len(m.toolModal.tools))
 			if next != m.toolModal.pickerIdx {
@@ -386,7 +386,7 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
 	}
 
-	if m.toolModal.open {
+	if m.modal == modalTool {
 		if m.zones.inRect("tool:desc", px, py) {
 			m.clearSelection()
 			m.toolModal.descFocus = true
@@ -434,7 +434,7 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 
 	m.clearSelection()
 
-	if m.errorModal.open {
+	if m.modal == modalError {
 		if m.errorModal.step == errorStepPresets {
 			if m.zones.inRect("err:custom", px, py) {
 				return m, m.enterCustomErrorForm()
@@ -458,7 +458,7 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.tplPicking {
+	if m.modal == modalTplPicker {
 		if k := m.zones.hit(px, py, "tplpick:"); k != "" {
 			if idx, err := strconv.Atoi(strings.TrimPrefix(k, "tplpick:")); err == nil && idx >= 0 && idx < len(m.templates) {
 				m.tplPickIdx = idx
@@ -468,7 +468,7 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.tplEditing {
+	if m.modal == modalTplEditor {
 		if m.zones.inRect("tpledit:name", px, py) {
 			m.tplFocusBody = false
 			m.tplBodyInput.Blur()
@@ -484,7 +484,7 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.modelEditing {
+	if m.modal == modalModelEditor {
 		if m.zones.inRect("modedit:id", px, py) && m.modelAdding {
 			m.modelFocusDesc = false
 			m.modelDescInput.Blur()
@@ -500,7 +500,7 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.snippetOpen {
+	if m.modal == modalSnippet {
 		if m.zones.inRect("snippet:py", px, py) {
 			return m.handleSnippetModalKey(runeKey('1'))
 		}
@@ -510,7 +510,7 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.exportOpen {
+	if m.modal == modalExport {
 		switch m.zones.hit(px, py, "export:") {
 		case "export:1":
 			return m.handleExportModalKey(runeKey('1'))
@@ -522,7 +522,7 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.imageViewerOpen {
+	if m.modal == modalImageViewer {
 		switch m.zones.hit(px, py, "img:") {
 		case "img:prev":
 			return m.handleImageViewerKey(tea.KeyMsg{Type: tea.KeyLeft})
@@ -553,50 +553,50 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 		return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
 	case "send":
 		switch {
-		case m.toolModal.open && m.toolModal.step == toolStepForm:
+		case m.modal == modalTool && m.toolModal.step == toolStepForm:
 			return m.stageAndSubmitToolForm()
-		case m.toolModal.open && m.toolModal.step == toolStepPicker:
+		case m.modal == modalTool && m.toolModal.step == toolStepPicker:
 			return m.handleToolPickerKey(tea.KeyMsg{Type: tea.KeyCtrlS})
-		case m.errorModal.open && m.errorModal.step == errorStepCustom:
+		case m.modal == modalError && m.errorModal.step == errorStepCustom:
 			return m.submitCustomError()
-		case m.tplEditing:
+		case m.modal == modalTplEditor:
 			return m.handleTemplateEditorKey(tea.KeyMsg{Type: tea.KeyCtrlS})
-		case m.modelEditing:
+		case m.modal == modalModelEditor:
 			return m.handleModelEditorKey(tea.KeyMsg{Type: tea.KeyCtrlS})
-		case m.apiKeyEditing:
+		case m.modal == modalAPIKey:
 			return m.handleAPIKeyEditorKey(tea.KeyMsg{Type: tea.KeyEnter})
-		case m.timeoutEditing:
+		case m.modal == modalTimeout:
 			return m.handleTimeoutEditorKey(tea.KeyMsg{Type: tea.KeyEnter})
 		case m.composing:
 			return m, m.submitComposer()
 		}
 	case "next-field":
 		switch {
-		case m.toolModal.open && m.toolModal.step == toolStepForm && !m.toolModal.rawMode:
+		case m.modal == modalTool && m.toolModal.step == toolStepForm && !m.toolModal.rawMode:
 			return m, m.focusToolField(m.toolModal.fieldIdx + 1)
-		case m.errorModal.open && m.errorModal.step == errorStepCustom:
+		case m.modal == modalError && m.errorModal.step == errorStepCustom:
 			return m.handleCustomErrorKey(tea.KeyMsg{Type: tea.KeyTab})
-		case m.tplEditing:
+		case m.modal == modalTplEditor:
 			return m.handleTemplateEditorKey(tea.KeyMsg{Type: tea.KeyTab})
-		case m.modelEditing:
+		case m.modal == modalModelEditor:
 			return m.handleModelEditorKey(tea.KeyMsg{Type: tea.KeyTab})
 		}
 	case "gen":
 		switch {
-		case m.toolModal.open && m.toolModal.step == toolStepPicker:
+		case m.modal == modalTool && m.toolModal.step == toolStepPicker:
 			return m.handleToolPickerKey(runeKey('g'))
-		case m.toolModal.open && m.toolModal.step == toolStepForm:
+		case m.modal == modalTool && m.toolModal.step == toolStepForm:
 			if err := m.applyGeneratedToToolForm(); err != nil {
 				return m, m.setToast(err.Error(), true)
 			}
 			return m, nil
-		case m.apiKeyEditing:
+		case m.modal == modalAPIKey:
 			return m.handleAPIKeyEditorKey(tea.KeyMsg{Type: tea.KeyCtrlG})
 		case m.composing:
 			return m, m.generateResponseSkeleton()
 		}
 	case "raw":
-		if m.toolModal.open && m.toolModal.step == toolStepForm {
+		if m.modal == modalTool && m.toolModal.step == toolStepForm {
 			m.toggleToolRawMode()
 			m.syncToolDescViewport(false)
 			return m, nil
@@ -608,40 +608,40 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "editor":
-		if m.toolModal.open && m.toolModal.step == toolStepForm {
+		if m.modal == modalTool && m.toolModal.step == toolStepForm {
 			return m, m.openExternalEditor()
 		}
 	case "add":
-		if m.toolModal.open && m.toolModal.step == toolStepForm {
+		if m.modal == modalTool && m.toolModal.step == toolStepForm {
 			return m.handleToolFormKey(tea.KeyMsg{Type: tea.KeyCtrlA})
 		}
 	case "undo":
-		if m.toolModal.open && m.toolModal.step == toolStepPicker {
+		if m.modal == modalTool && m.toolModal.step == toolStepPicker {
 			return m.handleToolPickerKey(runeKey('x'))
 		}
 	case "pgdn":
-		if m.toolModal.open {
+		if m.modal == modalTool {
 			m.toolModal.descVP.HalfViewDown()
 		} else {
 			m.viewport.HalfViewDown()
 		}
 		return m, nil
 	case "top":
-		if m.toolModal.open {
+		if m.modal == modalTool {
 			m.toolModal.descVP.GotoTop()
 		} else {
 			m.viewport.GotoTop()
 		}
 		return m, nil
 	case "scroll-down":
-		if m.toolModal.open {
+		if m.modal == modalTool {
 			m.toolModal.descVP.LineDown(1)
 		} else {
 			m.viewport.LineDown(1)
 		}
 		return m, nil
 	case "tab":
-		if m.toolModal.open && m.toolModal.step == toolStepPicker {
+		if m.modal == modalTool && m.toolModal.step == toolStepPicker {
 			m.toolModal.descFocus = !m.toolModal.descFocus
 			return m, nil
 		}
@@ -649,16 +649,16 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "down":
 		switch {
-		case m.errorModal.open && m.errorModal.step == errorStepPresets:
+		case m.modal == modalError && m.errorModal.step == errorStepPresets:
 			if m.errorModal.idx < len(errorPresets) {
 				m.errorModal.idx++
 			} else {
 				m.errorModal.idx = 0
 			}
-		case m.toolModal.open && m.toolModal.step == toolStepPicker && len(m.toolModal.tools) > 0:
+		case m.modal == modalTool && m.toolModal.step == toolStepPicker && len(m.toolModal.tools) > 0:
 			m.toolModal.pickerIdx = (m.toolModal.pickerIdx + 1) % len(m.toolModal.tools)
 			m.syncToolDescViewport(true)
-		case m.tplPicking && len(m.templates) > 0:
+		case m.modal == modalTplPicker && len(m.templates) > 0:
 			m.tplPickIdx = (m.tplPickIdx + 1) % len(m.templates)
 		case m.activeTab == tabQueue && len(m.pending) > 0:
 			m.pendingIdx = (m.pendingIdx + 1) % len(m.pending)
@@ -672,18 +672,18 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "opt1", "opt2", "opt3":
 		ch := rune('1' + (action[len(action)-1] - '1'))
-		if m.snippetOpen {
+		if m.modal == modalSnippet {
 			return m.handleSnippetModalKey(runeKey(ch))
 		}
-		if m.exportOpen {
+		if m.modal == modalExport {
 			return m.handleExportModalKey(runeKey(ch))
 		}
 	case "next-img":
-		if m.imageViewerOpen {
+		if m.modal == modalImageViewer {
 			return m.handleImageViewerKey(tea.KeyMsg{Type: tea.KeyRight})
 		}
 	case "open":
-		if m.imageViewerOpen {
+		if m.modal == modalImageViewer {
 			return m.handleImageViewerKey(runeKey('o'))
 		}
 	case "reply":
@@ -740,7 +740,7 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 	case "rules":
 		return m.handleSettingsKey(runeKey('u'))
 	case "help":
-		m.showHelp = true
+		m.modal = modalHelp
 		return m, nil
 	case "quit":
 		if m.sseCancel != nil {

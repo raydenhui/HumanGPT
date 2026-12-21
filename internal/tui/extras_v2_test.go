@@ -171,8 +171,8 @@ rules:
 
 	// Edit timeout via 't' modal.
 	h.sendKey(keyChar("t"))
-	if !h.m.timeoutEditing {
-		t.Fatal("expected timeoutEditing=true")
+	if h.m.modal != modalTimeout {
+		t.Fatalf("expected modalTimeout, got %v", h.m.modal)
 	}
 	h.m.timeoutInput.SetValue("45")
 	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
@@ -221,7 +221,7 @@ rules:
 
 	// Quick snippet modal 'c' -> copy Python snippet with '1'.
 	h.sendKey(keyChar("c"))
-	if !h.m.snippetOpen || !strings.Contains(h.m.View(), "from openai import OpenAI") {
+	if h.m.modal != modalSnippet || !strings.Contains(h.m.View(), "from openai import OpenAI") {
 		t.Fatalf("snippet modal missing Python code:\n%s", h.m.View())
 	}
 	h.sendKey(keyChar("1"))
@@ -291,8 +291,8 @@ func TestCopyImagePreviewExportAndResend(t *testing.T) {
 
 	// 'E' opens Export modal -> '1' copies YAML rule, 'E' -> '3' saves replay fixture.
 	h.sendKey(keyChar("E"))
-	if !h.m.exportOpen {
-		t.Fatal("expected export modal open")
+	if h.m.modal != modalExport {
+		t.Fatalf("expected modalExport, got %v", h.m.modal)
 	}
 	h.sendKey(keyChar("1"))
 	if len(copied) != 2 || !strings.Contains(copied[1], "Looks blue") {
@@ -554,8 +554,8 @@ func TestImageViewerModalZoomCycleOpenAndBounds(t *testing.T) {
 
 		// Press 'v' to open full Image Viewer modal on image 1/2 (inline PNG).
 		h.sendKey(keyChar("v"))
-		if !h.m.imageViewerOpen {
-			t.Fatalf("expected imageViewerOpen=true at %dx%d", sz.w, sz.h)
+		if h.m.modal != modalImageViewer {
+			t.Fatalf("expected modalImageViewer at %dx%d, got %v", sz.w, sz.h, h.m.modal)
 		}
 		v1 := h.m.View()
 		if lipgloss.Height(v1) > sz.h {
@@ -585,7 +585,7 @@ func TestImageViewerModalZoomCycleOpenAndBounds(t *testing.T) {
 
 		// Esc closes the modal.
 		h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
-		if h.m.imageViewerOpen {
+		if h.m.modal == modalImageViewer {
 			t.Fatal("expected image viewer closed on Esc")
 		}
 	}

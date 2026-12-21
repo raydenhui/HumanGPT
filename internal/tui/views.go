@@ -37,7 +37,7 @@ func (m *Model) resize() {
 	m.timeoutInput.Width = max(12, min(48, m.width-26))
 	m.syncErrorModalWidths()
 	m.refreshViewport()
-	if m.toolModal.open {
+	if m.modal == modalTool {
 		m.syncToolDescViewport(false)
 	}
 }
@@ -123,27 +123,28 @@ func (m *Model) View() string {
 		body = m.renderSettingsTab(bodyH)
 	}
 
-	if m.showHelp {
+	switch m.modal {
+	case modalHelp:
 		body = m.overlay(body, m.mark("modal:box", m.renderHelpModal()), m.width, bodyH)
-	} else if m.errorModal.open {
+	case modalError:
 		body = m.overlay(body, m.mark("modal:box", m.renderErrorModal()), m.width, bodyH)
-	} else if m.toolModal.open {
+	case modalTool:
 		body = m.overlay(body, m.mark("modal:box", m.renderToolModal()), m.width, bodyH)
-	} else if m.tplPicking {
+	case modalTplPicker:
 		body = m.overlay(body, m.mark("modal:box", m.renderTemplatePickerModal()), m.width, bodyH)
-	} else if m.tplEditing {
+	case modalTplEditor:
 		body = m.overlay(body, m.mark("modal:box", m.renderTemplateEditorModal()), m.width, bodyH)
-	} else if m.modelEditing {
+	case modalModelEditor:
 		body = m.overlay(body, m.mark("modal:box", m.renderModelEditorModal()), m.width, bodyH)
-	} else if m.apiKeyEditing {
+	case modalAPIKey:
 		body = m.overlay(body, m.mark("modal:box", m.renderAPIKeyEditorModal()), m.width, bodyH)
-	} else if m.timeoutEditing {
+	case modalTimeout:
 		body = m.overlay(body, m.mark("modal:box", m.renderTimeoutEditorModal()), m.width, bodyH)
-	} else if m.snippetOpen {
+	case modalSnippet:
 		body = m.overlay(body, m.mark("modal:box", m.renderSnippetModal()), m.width, bodyH)
-	} else if m.exportOpen {
+	case modalExport:
 		body = m.overlay(body, m.mark("modal:box", m.renderExportModal()), m.width, bodyH)
-	} else if m.imageViewerOpen {
+	case modalImageViewer:
 		body = m.overlay(body, m.mark("modal:box", m.renderImageViewerModal()), m.width, bodyH)
 	}
 
@@ -214,31 +215,31 @@ func (m *Model) renderFooter() string {
 			{"y / right-click", "copy selection", "copy-sel"},
 			{"Esc", "clear", "clear-sel"},
 		}
-	case m.showHelp:
+	case m.modal == modalHelp:
 		hints = []footerHint{{"? / Esc", "close help", "esc"}}
-	case m.errorModal.open && m.errorModal.step == errorStepCustom:
+	case m.modal == modalError && m.errorModal.step == errorStepCustom:
 		hints = []footerHint{{"Tab", "field", "next-field"}, {"Enter/Ctrl+S", "send", "send"}, {"Esc", "back", "esc"}}
-	case m.errorModal.open:
+	case m.modal == modalError:
 		hints = []footerHint{{"1-9 / Enter", "select", "enter"}, {"j/k", "move", "down"}, {"Esc", "cancel", "esc"}}
-	case m.toolModal.open && m.toolModal.step == toolStepPicker && m.toolModal.descFocus:
+	case m.modal == modalTool && m.toolModal.step == toolStepPicker && m.toolModal.descFocus:
 		hints = []footerHint{{"j/k/↑/↓", "scroll desc", "scroll-down"}, {"PgUp/Dn", "page", "pgdn"}, {"g/G", "top/end", "top"}, {"Tab/Esc", "back to list", "esc"}}
-	case m.toolModal.open && m.toolModal.step == toolStepPicker:
+	case m.modal == modalTool && m.toolModal.step == toolStepPicker:
 		hints = []footerHint{{"j/k", "pick", "down"}, {"Enter", "edit", "enter"}, {"g", "auto-gen", "gen"}, {"x", "undo", "undo"}, {"Tab", "scroll desc", "tab"}, {"Ctrl+S", "send", "send"}, {"Esc", "close", "esc"}}
-	case m.toolModal.open:
+	case m.modal == modalTool:
 		hints = []footerHint{{"Tab", "field", "next-field"}, {"PgUp/Dn", "scroll desc", "pgdn"}, {"Ctrl+G", "gen", "gen"}, {"Ctrl+J", "raw/form", "raw"}, {"Ctrl+E", "editor", "editor"}, {"Ctrl+A", "+add", "add"}, {"Ctrl+S", "send", "send"}, {"Esc", "back", "esc"}}
-	case m.tplPicking:
+	case m.modal == modalTplPicker:
 		hints = []footerHint{{"j/k", "pick", "down"}, {"Enter", "insert", "enter"}, {"Esc", "cancel", "esc"}}
-	case m.tplEditing || m.modelEditing:
+	case m.modal == modalTplEditor || m.modal == modalModelEditor:
 		hints = []footerHint{{"Tab", "next field", "next-field"}, {"Ctrl+S", "save", "send"}, {"Esc", "cancel", "esc"}}
-	case m.apiKeyEditing:
+	case m.modal == modalAPIKey:
 		hints = []footerHint{{"Enter/Ctrl+S", "save", "send"}, {"Ctrl+G", "generate", "gen"}, {"Esc", "cancel", "esc"}}
-	case m.timeoutEditing:
+	case m.modal == modalTimeout:
 		hints = []footerHint{{"Enter/Ctrl+S", "save", "send"}, {"Esc", "cancel", "esc"}}
-	case m.snippetOpen:
+	case m.modal == modalSnippet:
 		hints = []footerHint{{"1 / y", "copy Python", "opt1"}, {"2", "copy curl", "opt2"}, {"Esc", "close", "esc"}}
-	case m.exportOpen:
+	case m.modal == modalExport:
 		hints = []footerHint{{"1 / y", "copy YAML", "opt1"}, {"2", "append file", "opt2"}, {"3", "save fixture", "opt3"}, {"Esc", "close", "esc"}}
-	case m.imageViewerOpen:
+	case m.modal == modalImageViewer:
 		hints = []footerHint{{"←/→", "prev/next", "next-img"}, {"o", "open external", "open"}, {"v / Esc", "close", "esc"}}
 	case m.filtering:
 		hints = []footerHint{{"Enter", "apply filter", "enter"}, {"Esc", "clear", "esc"}}

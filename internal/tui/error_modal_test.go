@@ -55,14 +55,14 @@ func TestErrorModalPresets(t *testing.T) {
 	h.drive(h.m.Init())
 
 	h.sendKey(keyChar("e"))
-	if !h.m.errorModal.open {
+	if h.m.modal != modalError {
 		t.Fatal("error modal did not open on e")
 	}
 	if view := h.m.View(); !strings.Contains(view, "429 Rate Limit") {
 		t.Fatalf("error modal missing preset label:\n%s", view)
 	}
 	h.sendKey(keyChar("1"))
-	if h.m.errorModal.open {
+	if h.m.modal == modalError {
 		t.Fatal("error modal should close after preset 1")
 	}
 	resp := <-ch429

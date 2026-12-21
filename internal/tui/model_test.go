@@ -222,12 +222,12 @@ func TestTemplatePickerAndOnceModeReply(t *testing.T) {
 
 	// Open template picker with T and insert with Enter.
 	h.sendKey(keyChar("T"))
-	if !h.m.tplPicking {
+	if h.m.modal != modalTplPicker {
 		t.Fatal("expected template picker open")
 	}
 	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
-	if h.m.tplPicking || !h.m.composing || h.m.composer.Value() != "Approved answer" {
-		t.Fatalf("tplPicking=%v composing=%v val=%q", h.m.tplPicking, h.m.composing, h.m.composer.Value())
+	if h.m.modal == modalTplPicker || !h.m.composing || h.m.composer.Value() != "Approved answer" {
+		t.Fatalf("modal=%v composing=%v val=%q", h.m.modal, h.m.composing, h.m.composer.Value())
 	}
 
 	// Submit with Alt+Enter.
@@ -252,11 +252,11 @@ func TestDiscardTimeoutRawHelpAndFilter(t *testing.T) {
 		t.Fatalf("raw JSON view missing")
 	}
 	h.sendKey(keyChar("?"))
-	if !h.m.showHelp || !strings.Contains(h.m.View(), "HumanGPT TUI Help") {
+	if h.m.modal != modalHelp || !strings.Contains(h.m.View(), "HumanGPT TUI Help") {
 		t.Fatalf("help modal missing")
 	}
 	h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
-	if h.m.showHelp {
+	if h.m.modal == modalHelp {
 		t.Fatal("help modal should close")
 	}
 
