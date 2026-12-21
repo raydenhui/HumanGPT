@@ -60,7 +60,7 @@ func TestToolChoiceNoneBlocksModal(t *testing.T) {
 	h.drive(h.m.Init())
 
 	h.sendKey(keyChar("t"))
-	if h.m.toolModal.open {
+	if h.m.modal == modalTool {
 		t.Fatal("tool modal should not open when tool_choice is none")
 	}
 	if !h.m.toastIsErr || !strings.Contains(h.m.toast, "none") {
@@ -92,8 +92,8 @@ func TestToolChoiceRequiredAndForcedPreselect(t *testing.T) {
 
 	// Opening tool modal preselects the forced tool.
 	h.sendKey(keyChar("t"))
-	if !h.m.toolModal.open || h.m.toolModal.pickerIdx != 1 {
-		t.Fatalf("open=%v pickerIdx=%d", h.m.toolModal.open, h.m.toolModal.pickerIdx)
+	if h.m.modal != modalTool || h.m.toolModal.pickerIdx != 1 {
+		t.Fatalf("modal=%v pickerIdx=%d", h.m.modal, h.m.toolModal.pickerIdx)
 	}
 	if !strings.Contains(h.m.View(), "[forced]") {
 		t.Fatalf("expected [forced] in view:\n%s", h.m.View())
@@ -124,8 +124,8 @@ func TestToolSchemaFormGenerateValidateAndSubmit(t *testing.T) {
 
 	// Empty required "city" fails validation inline on Ctrl+S.
 	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlS})
-	if !h.m.toolModal.open || len(h.m.toolModal.validationErrs) == 0 {
-		t.Fatalf("expected inline validation errors, open=%v errs=%v", h.m.toolModal.open, h.m.toolModal.validationErrs)
+	if h.m.modal != modalTool || len(h.m.toolModal.validationErrs) == 0 {
+		t.Fatalf("expected inline validation errors, modal=%v errs=%v", h.m.modal, h.m.toolModal.validationErrs)
 	}
 	if !strings.Contains(h.m.View(), "required field missing") {
 		t.Fatalf("expected inline error in view:\n%s", h.m.View())
@@ -192,8 +192,8 @@ func TestParallelToolCallsOnResponses(t *testing.T) {
 	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
 	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlG})
 	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlA})
-	if !h.m.toolModal.open || h.m.toolModal.step != toolStepPicker || len(h.m.stagedCalls[h.m.toolModal.requestID]) != 1 {
-		t.Fatalf("expected 1 staged call back in picker: open=%v step=%d", h.m.toolModal.open, h.m.toolModal.step)
+	if h.m.modal != modalTool || h.m.toolModal.step != toolStepPicker || len(h.m.stagedCalls[h.m.toolModal.requestID]) != 1 {
+		t.Fatalf("expected 1 staged call back in picker: modal=%v step=%d", h.m.modal, h.m.toolModal.step)
 	}
 
 	// Move to second tool, quick-generate with g, submit both with Ctrl+S.
@@ -495,8 +495,8 @@ func TestToolModalPickerEmptyAndSubmitHint(t *testing.T) {
 	h.drive(h.m.Init())
 
 	h.sendKey(keyChar("t"))
-	if h.m.toolModal.open || !strings.Contains(h.m.toast, "No tools offered") {
-		t.Fatalf("expected no tools toast, open=%v toast=%q", h.m.toolModal.open, h.m.toast)
+	if h.m.modal == modalTool || !strings.Contains(h.m.toast, "No tools offered") {
+		t.Fatalf("expected no tools toast, modal=%v toast=%q", h.m.modal, h.m.toast)
 	}
 	_ = openai.ToolChoiceAuto
 }

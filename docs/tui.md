@@ -30,9 +30,9 @@ and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or s
 - **3 Templates:** Create, edit, and delete reusable answers. Press `T` in the Queue tab (or
   `Ctrl+T` while typing) to insert one into a reply.
 - **4 Settings:** Cycle stream mode (`word-chunk`, `char-chunk`, `once`), adjust chunk delay
-  (`+` / `-` or `D` presets), edit live timeout (`t`), cycle theme (`p`), toggle bell (`b`),
-  configure `/v1/*` API key (`a` / `v` / `Y`), view quick snippets (`c`), pause or reload rules
-  (`u` / `R`), and manage model entries.
+  (`+` / `-` or `D` presets), cycle char grace delay (`g`), edit live timeout (`t`), cycle theme
+  (`p`), toggle bell (`b`), configure `/v1/*` API key (`a` / `v` / `Y`), view quick snippets (`c`),
+  pause or reload rules (`u` / `R`), and manage model entries.
 
 ## Live typing (`word-chunk`, `char-chunk`, `once`)
 
@@ -44,9 +44,8 @@ and future requests:
   client. Locked text and spaces stay visible in place and cannot be edited. Press `Ctrl+S` or
   `Alt+Enter` to send any remaining text and finish the stream.
 - **`char-chunk` (streaming requests with typo grace delay):** Characters wait in the reply box
-  for `stream_chunk_delay_ms` (for example `150` or `300` ms) before locking inline with a
-  highlighted background and streaming. You can press Backspace to fix wrong characters before the
-  delay expires.
+  for `char_grace_ms` (default `250` ms) before locking inline with a highlighted background and
+  streaming. You can press Backspace to fix wrong characters before the delay expires.
 - **`once` (or non-streaming requests):** Type freely and press `Ctrl+S` or `Alt+Enter` to
   send the full reply at once.
 
@@ -120,13 +119,14 @@ and future requests:
 | Tool form | `PgUp` / `PgDn` / `Ctrl+U` / `Ctrl+D` / mouse wheel | Scroll field and tool tutorial pane |
 | Tool form | `Ctrl+G` / `Ctrl+J` / `Ctrl+E` | Auto-gen examples / toggle raw JSON / open external editor |
 | Tool form | `Ctrl+A` / `Ctrl+S` | Stage call and add another / stage and send |
-| History | `E` | Export answered request as YAML rule or replay fixture |
+| History | `E` | Export answered request as YAML rule or replay fixture (writes on the server, works over `humangpt attach`) |
 | History | `f` | Resend request back into the live queue |
 | History | `y` / `v` / `o` | Copy detail / open Image Viewer modal / open image in external viewer |
 | History | `R` | Return finished request to queue |
 | Templates | `n`, `e` / `Enter`, `d` | New, edit, or delete template |
 | Settings | `m` / `Space` / `Enter` | Cycle stream mode (`word-chunk` → `char-chunk` → `once`) |
-| Settings | `+` / `-`, `D` | Change chunk/grace delay by 25 ms, or cycle presets (`0`/`150`/`300`/`500`/`1000` ms) |
+| Settings | `+` / `-`, `D` | Change chunk delay by 25 ms, or cycle presets (`0`/`150`/`300`/`500`/`1000` ms) |
+| Settings | `g` | Cycle `char-chunk` grace delay (`0`/`150`/`250`/`350`/`500`/`1000` ms) |
 | Settings | `t` | Edit default request timeout (seconds, `0` disables) |
 | Settings | `p` / `b` | Cycle theme (`dark` / `light` / `high-contrast`) / toggle terminal bell |
 | Settings | `a` / `v` / `Y` | Edit or clear `/v1/*` API key / show or hide / copy API key |

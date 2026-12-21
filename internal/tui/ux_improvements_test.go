@@ -97,8 +97,8 @@ func TestSettingsAPIKeyModalAndLiveEnforcement(t *testing.T) {
 
 	// Open API key modal with 'a', generate key with Ctrl+G, and save with Enter.
 	h.sendKey(keyChar("a"))
-	if !h.m.apiKeyEditing {
-		t.Fatal("expected apiKeyEditing=true after pressing a")
+	if h.m.modal != modalAPIKey {
+		t.Fatalf("expected modalAPIKey after pressing a, got %v", h.m.modal)
 	}
 	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlG})
 	generated := h.m.apiKeyInput.Value()
@@ -106,8 +106,8 @@ func TestSettingsAPIKeyModalAndLiveEnforcement(t *testing.T) {
 		t.Fatalf("unexpected generated key: %q", generated)
 	}
 	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
-	if h.m.apiKeyEditing {
-		t.Fatal("expected apiKeyEditing=false after saving")
+	if h.m.modal == modalAPIKey {
+		t.Fatal("expected modalAPIKey to close after saving")
 	}
 	if h.m.meta == nil || h.m.meta.APIKeyMode != "fixed" {
 		t.Fatalf("expected header meta fixed, got %+v", h.m.meta)

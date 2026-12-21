@@ -37,7 +37,7 @@ func (m *Model) resize() {
 	m.timeoutInput.Width = max(12, min(48, m.width-26))
 	m.syncErrorModalWidths()
 	m.refreshViewport()
-	if m.toolModal.open {
+	if m.modal == modalTool {
 		m.syncToolDescViewport(false)
 	}
 }
@@ -123,27 +123,28 @@ func (m *Model) View() string {
 		body = m.renderSettingsTab(bodyH)
 	}
 
-	if m.showHelp {
+	switch m.modal {
+	case modalHelp:
 		body = m.overlay(body, m.mark("modal:box", m.renderHelpModal()), m.width, bodyH)
-	} else if m.errorModal.open {
+	case modalError:
 		body = m.overlay(body, m.mark("modal:box", m.renderErrorModal()), m.width, bodyH)
-	} else if m.toolModal.open {
+	case modalTool:
 		body = m.overlay(body, m.mark("modal:box", m.renderToolModal()), m.width, bodyH)
-	} else if m.tplPicking {
+	case modalTplPicker:
 		body = m.overlay(body, m.mark("modal:box", m.renderTemplatePickerModal()), m.width, bodyH)
-	} else if m.tplEditing {
+	case modalTplEditor:
 		body = m.overlay(body, m.mark("modal:box", m.renderTemplateEditorModal()), m.width, bodyH)
-	} else if m.modelEditing {
+	case modalModelEditor:
 		body = m.overlay(body, m.mark("modal:box", m.renderModelEditorModal()), m.width, bodyH)
-	} else if m.apiKeyEditing {
+	case modalAPIKey:
 		body = m.overlay(body, m.mark("modal:box", m.renderAPIKeyEditorModal()), m.width, bodyH)
-	} else if m.timeoutEditing {
+	case modalTimeout:
 		body = m.overlay(body, m.mark("modal:box", m.renderTimeoutEditorModal()), m.width, bodyH)
-	} else if m.snippetOpen {
+	case modalSnippet:
 		body = m.overlay(body, m.mark("modal:box", m.renderSnippetModal()), m.width, bodyH)
-	} else if m.exportOpen {
+	case modalExport:
 		body = m.overlay(body, m.mark("modal:box", m.renderExportModal()), m.width, bodyH)
-	} else if m.imageViewerOpen {
+	case modalImageViewer:
 		body = m.overlay(body, m.mark("modal:box", m.renderImageViewerModal()), m.width, bodyH)
 	}
 
@@ -214,31 +215,31 @@ func (m *Model) renderFooter() string {
 			{"y / right-click", "copy selection", "copy-sel"},
 			{"Esc", "clear", "clear-sel"},
 		}
-	case m.showHelp:
+	case m.modal == modalHelp:
 		hints = []footerHint{{"? / Esc", "close help", "esc"}}
-	case m.errorModal.open && m.errorModal.step == errorStepCustom:
+	case m.modal == modalError && m.errorModal.step == errorStepCustom:
 		hints = []footerHint{{"Tab", "field", "next-field"}, {"Enter/Ctrl+S", "send", "send"}, {"Esc", "back", "esc"}}
-	case m.errorModal.open:
+	case m.modal == modalError:
 		hints = []footerHint{{"1-9 / Enter", "select", "enter"}, {"j/k", "move", "down"}, {"Esc", "cancel", "esc"}}
-	case m.toolModal.open && m.toolModal.step == toolStepPicker && m.toolModal.descFocus:
+	case m.modal == modalTool && m.toolModal.step == toolStepPicker && m.toolModal.descFocus:
 		hints = []footerHint{{"j/k/↑/↓", "scroll desc", "scroll-down"}, {"PgUp/Dn", "page", "pgdn"}, {"g/G", "top/end", "top"}, {"Tab/Esc", "back to list", "esc"}}
-	case m.toolModal.open && m.toolModal.step == toolStepPicker:
+	case m.modal == modalTool && m.toolModal.step == toolStepPicker:
 		hints = []footerHint{{"j/k", "pick", "down"}, {"Enter", "edit", "enter"}, {"g", "auto-gen", "gen"}, {"x", "undo", "undo"}, {"Tab", "scroll desc", "tab"}, {"Ctrl+S", "send", "send"}, {"Esc", "close", "esc"}}
-	case m.toolModal.open:
+	case m.modal == modalTool:
 		hints = []footerHint{{"Tab", "field", "next-field"}, {"PgUp/Dn", "scroll desc", "pgdn"}, {"Ctrl+G", "gen", "gen"}, {"Ctrl+J", "raw/form", "raw"}, {"Ctrl+E", "editor", "editor"}, {"Ctrl+A", "+add", "add"}, {"Ctrl+S", "send", "send"}, {"Esc", "back", "esc"}}
-	case m.tplPicking:
+	case m.modal == modalTplPicker:
 		hints = []footerHint{{"j/k", "pick", "down"}, {"Enter", "insert", "enter"}, {"Esc", "cancel", "esc"}}
-	case m.tplEditing || m.modelEditing:
+	case m.modal == modalTplEditor || m.modal == modalModelEditor:
 		hints = []footerHint{{"Tab", "next field", "next-field"}, {"Ctrl+S", "save", "send"}, {"Esc", "cancel", "esc"}}
-	case m.apiKeyEditing:
+	case m.modal == modalAPIKey:
 		hints = []footerHint{{"Enter/Ctrl+S", "save", "send"}, {"Ctrl+G", "generate", "gen"}, {"Esc", "cancel", "esc"}}
-	case m.timeoutEditing:
+	case m.modal == modalTimeout:
 		hints = []footerHint{{"Enter/Ctrl+S", "save", "send"}, {"Esc", "cancel", "esc"}}
-	case m.snippetOpen:
+	case m.modal == modalSnippet:
 		hints = []footerHint{{"1 / y", "copy Python", "opt1"}, {"2", "copy curl", "opt2"}, {"Esc", "close", "esc"}}
-	case m.exportOpen:
+	case m.modal == modalExport:
 		hints = []footerHint{{"1 / y", "copy YAML", "opt1"}, {"2", "append file", "opt2"}, {"3", "save fixture", "opt3"}, {"Esc", "close", "esc"}}
-	case m.imageViewerOpen:
+	case m.modal == modalImageViewer:
 		hints = []footerHint{{"←/→", "prev/next", "next-img"}, {"o", "open external", "open"}, {"v / Esc", "close", "esc"}}
 	case m.filtering:
 		hints = []footerHint{{"Enter", "apply filter", "enter"}, {"Esc", "clear", "esc"}}
@@ -450,7 +451,7 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 		if !sel.Stream {
 			mode = "non-stream"
 		} else if mode == openai.ModeCharChunk {
-			mode = fmt.Sprintf("char-chunk · %dms grace · m mode", m.settings.ChunkDelayMS)
+			mode = fmt.Sprintf("char-chunk · %dms grace · m mode", m.settings.CharGraceMS)
 		} else {
 			mode = fmt.Sprintf("%s · m mode", mode)
 		}
@@ -790,6 +791,7 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 		m.theme.sectionTitle.Render(truncate("Stream & Queue Settings", innerW)),
 		m.mark("set:mode", truncate(fmt.Sprintf("  Default mode (m):     %s  %s", m.theme.keyHint.Render(m.settings.StreamMode), m.theme.muted.Render("(word-chunk / char-chunk / once)")), innerW)),
 		m.mark("set:delay", truncate(fmt.Sprintf("  Chunk delay (+/-, D): %d ms  %s", m.settings.ChunkDelayMS, m.theme.muted.Render("(presets: 0/150/300/500/1000)")), innerW)),
+		m.mark("set:grace", truncate(fmt.Sprintf("  Char grace (g):       %d ms  %s", m.settings.CharGraceMS, m.theme.muted.Render("(presets: 0/150/250/350/500/1000)")), innerW)),
 		m.mark("set:timeout", truncate(fmt.Sprintf("  Request timeout (t):  %s", m.theme.keyHint.Render(timeoutLabel)), innerW)),
 		truncate(fmt.Sprintf("  Theme (p) / Bell (b): %s / %s", m.mark("set:theme", m.theme.keyHint.Render(themeLabel)), m.mark("set:bell", m.theme.keyHint.Render(bellLabel))), innerW),
 		"",
@@ -1000,7 +1002,7 @@ func (m *Model) renderExportModal() string {
 		"",
 		m.mark("export:1", m.theme.itemNormal.Render("[1 / y] Copy YAML auto rule to clipboard")),
 		m.mark("export:2", m.theme.itemNormal.Render("[2]     Append YAML rule to "+m.exportRulePath())),
-		m.mark("export:3", m.theme.itemNormal.Render("[3]     Save replay fixture to ./fixtures/")),
+		m.mark("export:3", m.theme.itemNormal.Render("[3]     Save replay fixture to "+m.exportFixtureDir())),
 		"",
 		m.theme.muted.Render("1-3 / y export · Esc cancel"),
 	}
@@ -1073,7 +1075,29 @@ func copyRequestDetailText(d *client.RequestDetail, showRaw bool) string {
 	}
 	var b strings.Builder
 	for _, msg := range d.Summary.Messages {
-		fmt.Fprintf(&b, "[%s]\n%s\n\n", msg.Role, msg.Text)
+		header := msg.Role
+		if msg.ToolCallID != "" {
+			header += " call=" + msg.ToolCallID
+		}
+		fmt.Fprintf(&b, "[%s]\n", header)
+		if msg.Text != "" {
+			b.WriteString(msg.Text + "\n")
+		}
+		for _, img := range msg.Images {
+			if strings.HasPrefix(img, "data:") {
+				fmt.Fprintf(&b, "[image: inline data URI (%d bytes)]\n", len(img))
+			} else {
+				fmt.Fprintf(&b, "[image: %s]\n", img)
+			}
+		}
+		for _, tc := range msg.ToolCalls {
+			if tc.ID != "" {
+				fmt.Fprintf(&b, "-> %s(%s) [id=%s]\n", tc.Name, tc.Arguments, tc.ID)
+			} else {
+				fmt.Fprintf(&b, "-> %s(%s)\n", tc.Name, tc.Arguments)
+			}
+		}
+		b.WriteString("\n")
 	}
 	if len(d.Response) > 0 && string(d.Response) != "null" {
 		var buf bytes.Buffer
@@ -1144,25 +1168,38 @@ func wrapText(s string, width int) string {
 			out = append(out, "")
 			continue
 		}
-		for len([]rune(para)) > width {
-			r := []rune(para)
-			split := -1
-			for i := min(width, len(r)-1); i > 0; i-- {
-				if r[i] == ' ' {
-					split = i
+		runes := []rune(para)
+		start := 0
+		for start < len(runes) {
+			col := 0
+			lastSpace := -1
+			end := start
+			for end < len(runes) {
+				rw := lipgloss.Width(string(runes[end]))
+				if col+rw > width && end > start {
 					break
 				}
+				if runes[end] == ' ' {
+					lastSpace = end
+				}
+				col += rw
+				end++
 			}
-			if split > 0 {
-				out = append(out, strings.TrimRight(string(r[:split]), " "))
-				para = strings.TrimLeft(string(r[split+1:]), " ")
+			if end == len(runes) {
+				out = append(out, string(runes[start:end]))
+				break
+			}
+			if lastSpace > start {
+				line := strings.TrimRight(string(runes[start:lastSpace]), " ")
+				out = append(out, line)
+				start = lastSpace + 1
+				for start < len(runes) && runes[start] == ' ' {
+					start++
+				}
 			} else {
-				out = append(out, string(r[:width]))
-				para = string(r[width:])
+				out = append(out, string(runes[start:end]))
+				start = end
 			}
-		}
-		if para != "" {
-			out = append(out, para)
 		}
 	}
 	return strings.Join(out, "\n")

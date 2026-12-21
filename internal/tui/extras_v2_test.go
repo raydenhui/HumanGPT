@@ -22,13 +22,12 @@ func TestCharChunkGraceDelayTypoFixAndFlush(t *testing.T) {
 	h := newTUIHarness(t)
 	h.drive(h.m.Init())
 
-	// Switch to Settings -> set stream_mode=char-chunk and delay=500ms (all intermediate nextDue > 150ms drive skip).
+	// Switch to Settings -> set stream_mode=char-chunk and char_grace_ms=500ms (250 -> 350 -> 500 via g).
 	h.sendKey(keyChar("4"))
 	h.sendKey(keyChar("m")) // word-chunk -> char-chunk
-	h.sendKey(keyChar("D")) // 0 -> 150
-	h.sendKey(keyChar("D")) // 150 -> 300
-	h.sendKey(keyChar("D")) // 300 -> 500
-	if h.m.settings.StreamMode != "char-chunk" || h.m.settings.ChunkDelayMS != 500 {
+	h.sendKey(keyChar("g")) // 250 -> 350
+	h.sendKey(keyChar("g")) // 350 -> 500
+	if h.m.settings.StreamMode != "char-chunk" || h.m.settings.CharGraceMS != 500 {
 		t.Fatalf("settings=%+v", h.m.settings)
 	}
 	h.sendKey(keyChar("1"))
@@ -172,8 +171,8 @@ rules:
 
 	// Edit timeout via 't' modal.
 	h.sendKey(keyChar("t"))
-	if !h.m.timeoutEditing {
-		t.Fatal("expected timeoutEditing=true")
+	if h.m.modal != modalTimeout {
+		t.Fatalf("expected modalTimeout, got %v", h.m.modal)
 	}
 	h.m.timeoutInput.SetValue("45")
 	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
@@ -222,7 +221,7 @@ rules:
 
 	// Quick snippet modal 'c' -> copy Python snippet with '1'.
 	h.sendKey(keyChar("c"))
-	if !h.m.snippetOpen || !strings.Contains(h.m.View(), "from openai import OpenAI") {
+	if h.m.modal != modalSnippet || !strings.Contains(h.m.View(), "from openai import OpenAI") {
 		t.Fatalf("snippet modal missing Python code:\n%s", h.m.View())
 	}
 	h.sendKey(keyChar("1"))
@@ -292,8 +291,8 @@ func TestCopyImagePreviewExportAndResend(t *testing.T) {
 
 	// 'E' opens Export modal -> '1' copies YAML rule, 'E' -> '3' saves replay fixture.
 	h.sendKey(keyChar("E"))
-	if !h.m.exportOpen {
-		t.Fatal("expected export modal open")
+	if h.m.modal != modalExport {
+		t.Fatalf("expected modalExport, got %v", h.m.modal)
 	}
 	h.sendKey(keyChar("1"))
 	if len(copied) != 2 || !strings.Contains(copied[1], "Looks blue") {
@@ -412,10 +411,9 @@ func TestInlineLockedComposerHighlightsSpacesAndBlocksEdit(t *testing.T) {
 	h.drive(h.m.loadRequests(false))
 	id := h.m.pending[0].ID
 
-	// Configure Settings delay=300ms, then press 'm' in Queue to switch parked request to char-chunk.
+	// Default CharGraceMS is 250ms; press 'g' once to cycle to 350ms, then switch parked request to char-chunk.
 	h.sendKey(keyChar("4"))
-	h.sendKey(keyChar("D")) // 150
-	h.sendKey(keyChar("D")) // 300
+	h.sendKey(keyChar("g")) // 250 -> 350
 	h.sendKey(keyChar("1"))
 	h.sendKey(keyChar("m")) // word-chunk -> char-chunk
 
@@ -424,7 +422,7 @@ func TestInlineLockedComposerHighlightsSpacesAndBlocksEdit(t *testing.T) {
 
 	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
 	h.sendRunes("hi ")
-	now = now.Add(310 * time.Millisecond)
+	now = now.Add(360 * time.Millisecond)
 	_, cmd := h.m.Update(charFlushMsg{requestID: id, seq: h.m.charSeq[id]})
 	h.drive(cmd)
 
@@ -455,6 +453,70 @@ func TestInlineLockedComposerHighlightsSpacesAndBlocksEdit(t *testing.T) {
 	resp.Body.Close()
 	if !strings.Contains(string(raw), `"content":"hi "`) {
 		t.Fatalf("expected streamed 'hi ' chunk in SSE:\n%s", string(raw))
+	}
+}
+
+func TestWordChunkSwitchToOncePreservesLockedText(t *testing.T) {
+	h := newTUIHarness(t)
+	h.drive(h.m.Init())
+
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"switch mid"}],"stream":true}`)
+	h.drive(h.m.loadRequests(false))
+	id := h.m.pending[0].ID
+
+	// Lock "Hello" in word-chunk mode.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendRunes("Hello ")
+	if h.m.locked[id] != "Hello" {
+		t.Fatalf("locked=%q, want Hello", h.m.locked[id])
+	}
+
+	// Exit composer, switch mode to once (word-chunk -> char-chunk -> once), re-enter composer and finish typing.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
+	h.sendKey(keyChar("m")) // char-chunk
+	h.sendKey(keyChar("m")) // once
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendRunes("world!")
+	h.sendKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+
+	resp := <-ch
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	body := string(raw)
+	if !strings.Contains(body, `"content":"Hello"`) || !strings.Contains(body, `"content":" world!"`) {
+		t.Fatalf("expected full text preserved across mode switch:\n%s", body)
+	}
+	row, _ := h.st.GetResponse(id)
+	if !strings.Contains(string(row.Answer), `"text":"Hello world!"`) {
+		t.Fatalf("stored answer truncated: %s", string(row.Answer))
+	}
+}
+
+func TestCharChunkDefaultsToNonZeroGrace(t *testing.T) {
+	h := newTUIHarness(t)
+	h.drive(h.m.Init())
+	if h.m.settings.ChunkDelayMS != 0 || h.m.settings.CharGraceMS != 250 {
+		t.Fatalf("unexpected defaults: chunkDelay=%d charGrace=%d", h.m.settings.ChunkDelayMS, h.m.settings.CharGraceMS)
+	}
+
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"grace"}],"stream":true,"stream_mode":"char-chunk"}`)
+	defer func() {
+		if len(h.m.pending) > 0 {
+			_ = h.c.Discard(t.Context(), h.m.pending[0].ID)
+		}
+		if r := <-ch; r != nil {
+			r.Body.Close()
+		}
+	}()
+	h.drive(h.m.loadRequests(false))
+	id := h.m.pending[0].ID
+
+	now := time.Unix(3000, 0)
+	h.m.nowFunc = func() time.Time { return now }
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendRunes("ab")
+	if h.m.locked[id] != "" {
+		t.Fatalf("expected characters held during default 250ms grace window, got locked=%q", h.m.locked[id])
 	}
 }
 
@@ -492,8 +554,8 @@ func TestImageViewerModalZoomCycleOpenAndBounds(t *testing.T) {
 
 		// Press 'v' to open full Image Viewer modal on image 1/2 (inline PNG).
 		h.sendKey(keyChar("v"))
-		if !h.m.imageViewerOpen {
-			t.Fatalf("expected imageViewerOpen=true at %dx%d", sz.w, sz.h)
+		if h.m.modal != modalImageViewer {
+			t.Fatalf("expected modalImageViewer at %dx%d, got %v", sz.w, sz.h, h.m.modal)
 		}
 		v1 := h.m.View()
 		if lipgloss.Height(v1) > sz.h {
@@ -523,7 +585,7 @@ func TestImageViewerModalZoomCycleOpenAndBounds(t *testing.T) {
 
 		// Esc closes the modal.
 		h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
-		if h.m.imageViewerOpen {
+		if h.m.modal == modalImageViewer {
 			t.Fatal("expected image viewer closed on Esc")
 		}
 	}

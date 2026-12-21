@@ -23,7 +23,6 @@ const (
 )
 
 type toolModal struct {
-	open           bool
 	step           int
 	requestID      string
 	tools          []openai.Tool
@@ -83,8 +82,8 @@ func (m *Model) openToolModal() tea.Cmd {
 	m.clearSelection()
 	m.composing = false
 	m.composer.Blur()
+	m.modal = modalTool
 	m.toolModal = toolModal{
-		open:      true,
 		step:      toolStepPicker,
 		requestID: sel.ID,
 		tools:     tools,
@@ -124,7 +123,7 @@ func toolFormFocusedHeight(avail, numFields int) int {
 }
 
 func (m *Model) syncToolFormWidths() {
-	if !m.toolModal.open || len(m.toolModal.tools) == 0 {
+	if m.modal != modalTool || len(m.toolModal.tools) == 0 {
 		return
 	}
 	_, innerH, leftW, _ := m.toolModalDims()
@@ -143,7 +142,7 @@ func (m *Model) syncToolFormWidths() {
 }
 
 func (m *Model) syncToolDescViewport(resetTop bool) {
-	if !m.toolModal.open || len(m.toolModal.tools) == 0 {
+	if m.modal != modalTool || len(m.toolModal.tools) == 0 {
 		return
 	}
 	m.syncToolFormWidths()
@@ -305,13 +304,13 @@ func (m *Model) handleToolPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch {
 	case msg.Type == tea.KeyEsc:
-		m.toolModal.open = false
+		m.closeModal(modalTool)
 		return m, nil
 	case msg.Type == tea.KeyCtrlS || (msg.Type == tea.KeyEnter && msg.Alt):
 		if len(m.stagedCalls[reqID]) == 0 {
 			return m, m.setToast("Press Enter to configure or g to generate a call", true)
 		}
-		m.toolModal.open = false
+		m.closeModal(modalTool)
 		return m, m.submitComposer()
 	case msg.Type == tea.KeyEnter:
 		return m, m.enterToolForm()
@@ -488,7 +487,7 @@ func (m *Model) stageAndSubmitToolForm() (tea.Model, tea.Cmd) {
 		m.stagedCalls[m.toolModal.requestID],
 		openai.ToolCall{Name: tool.Name, Arguments: args},
 	)
-	m.toolModal.open = false
+	m.closeModal(modalTool)
 	return m, m.submitComposer()
 }
 

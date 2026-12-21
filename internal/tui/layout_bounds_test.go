@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/raydenhui/HumanGPT/internal/client"
+	"github.com/raydenhui/HumanGPT/internal/openai"
 )
 
 func buildLargeToolRequestBody(numTools, descLines, promptLines int) string {
@@ -323,5 +324,60 @@ func TestHistoryAndQueueListPaginationAndBounds(t *testing.T) {
 		h.sendKey(keyChar("/"))
 		assertViewFits(t, fmt.Sprintf("queue_filter_%dx%d", sz.w, sz.h), h.m.View(), sz.h)
 		h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
+	}
+}
+
+func TestWrapTextDisplayWidthCJKAndEmoji(t *testing.T) {
+	samples := []string{
+		"你好世界測試長字串這裡有多餘的寬字元與 English words 😀🚀✨ 混排文字",
+		"supercalifragilisticexpialidocious 中文接續",
+		"hello world   multiple spaces",
+	}
+	for _, s := range samples {
+		wrapped := wrapText(s, 18)
+		for _, line := range strings.Split(wrapped, "\n") {
+			if w := lipgloss.Width(line); w > 18 {
+				t.Fatalf("wrapped line width %d > 18 for %q: line=%q", w, s, line)
+			}
+		}
+	}
+}
+
+func TestCopyRequestDetailTextIncludesToolCallsAndImages(t *testing.T) {
+	det := &client.RequestDetail{
+		Summary: openai.Summary{
+			Messages: []openai.Message{
+				{
+					Role:   "user",
+					Text:   "Look at this",
+					Images: []string{"https://example.com/cat.png", "data:image/png;base64,AAAA"},
+				},
+				{
+					Role:      "assistant",
+					ToolCalls: []openai.ToolCall{{ID: "call_1", Name: "get_weather", Arguments: `{"city":"Paris"}`}},
+				},
+				{
+					Role:       "tool",
+					ToolCallID: "call_1",
+					Text:       `{"temp":20}`,
+				},
+			},
+		},
+		Response: json.RawMessage(`{"id":"chatcmpl-1"}`),
+	}
+	got := copyRequestDetailText(det, false)
+	for _, want := range []string{
+		"Look at this",
+		"[image: https://example.com/cat.png]",
+		"[image: inline data URI (",
+		`-> get_weather({"city":"Paris"}) [id=call_1]`,
+		"[tool call=call_1]",
+		`{"temp":20}`,
+		"[response]",
+		`"chatcmpl-1"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("copied detail missing %q:\n%s", want, got)
+		}
 	}
 }

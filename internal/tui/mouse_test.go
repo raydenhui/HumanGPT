@@ -183,7 +183,7 @@ func TestMouseClickTabsListsComposerAndFooter(t *testing.T) {
 	}
 	_, cmd = h.m.Update(clickAt(rToolBtn.x+1, rToolBtn.y, tea.MouseButtonLeft))
 	h.drive(cmd)
-	if !h.m.toolModal.open {
+	if h.m.modal != modalTool {
 		t.Fatal("expected tool modal open after clicking footer tool button")
 	}
 
@@ -194,7 +194,7 @@ func TestMouseClickTabsListsComposerAndFooter(t *testing.T) {
 	}
 	_, cmd = h.m.Update(clickAt(rEscBtn.x+1, rEscBtn.y, tea.MouseButtonLeft))
 	h.drive(cmd)
-	if h.m.toolModal.open {
+	if h.m.modal == modalTool {
 		t.Fatal("expected tool modal closed after clicking footer esc")
 	}
 
@@ -290,14 +290,14 @@ func TestMouseClickModalsAndOutsideDismiss(t *testing.T) {
 	}
 	_, cmd = h.m.Update(clickAt(0, rBox.y, tea.MouseButtonLeft))
 	h.drive(cmd)
-	if !h.m.toolModal.open || h.m.toolModal.step != toolStepPicker {
-		t.Fatalf("expected outside click from form to return to picker: open=%v step=%d", h.m.toolModal.open, h.m.toolModal.step)
+	if h.m.modal != modalTool || h.m.toolModal.step != toolStepPicker {
+		t.Fatalf("expected outside click from form to return to picker: modal=%v step=%d", h.m.modal, h.m.toolModal.step)
 	}
 	_ = h.m.View()
 	rBox, _ = h.m.zones.rectOf("modal:box")
 	_, cmd = h.m.Update(clickAt(0, rBox.y, tea.MouseButtonLeft))
 	h.drive(cmd)
-	if h.m.toolModal.open {
+	if h.m.modal == modalTool {
 		t.Fatal("expected outside click from picker to close tool modal")
 	}
 
@@ -310,7 +310,7 @@ func TestMouseClickModalsAndOutsideDismiss(t *testing.T) {
 	}
 	_, cmd = h.m.Update(clickAt(rSnip.x+1, rSnip.y, tea.MouseButtonLeft))
 	h.drive(cmd)
-	if !h.m.snippetOpen {
+	if h.m.modal != modalSnippet {
 		t.Fatal("expected snippet modal open after clicking set:snippet")
 	}
 	_ = h.m.View()
@@ -320,8 +320,8 @@ func TestMouseClickModalsAndOutsideDismiss(t *testing.T) {
 	}
 	_, cmd = h.m.Update(clickAt(rPy.x+1, rPy.y, tea.MouseButtonLeft))
 	h.drive(cmd)
-	if h.m.snippetOpen || len(copied) != 1 || !strings.Contains(copied[0], "OpenAI(") {
-		t.Fatalf("snippetOpen=%v copied=%+v", h.m.snippetOpen, copied)
+	if h.m.modal == modalSnippet || len(copied) != 1 || !strings.Contains(copied[0], "OpenAI(") {
+		t.Fatalf("modal=%v copied=%+v", h.m.modal, copied)
 	}
 }
 
@@ -406,8 +406,8 @@ func TestMouseDragHighlightAndCopyWithYAndRightClick(t *testing.T) {
 	_, _ = h.m.Update(dragAt(targetX+len("TOOL_DESC_SELECT_ME"), targetY))
 	_, _ = h.m.Update(releaseAt(targetX+len("TOOL_DESC_SELECT_ME"), targetY))
 	h.sendKey(tea.KeyMsg{Type: tea.KeyEsc})
-	if h.m.selection.active() || !h.m.toolModal.open {
-		t.Fatalf("Esc should clear selection without closing modal: sel=%+v open=%v", h.m.selection, h.m.toolModal.open)
+	if h.m.selection.active() || h.m.modal != modalTool {
+		t.Fatalf("Esc should clear selection without closing modal: sel=%+v modal=%v", h.m.selection, h.m.modal)
 	}
 
 	// Drag-select again and right-click: copies exact text and clears highlight.

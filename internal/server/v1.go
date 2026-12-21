@@ -306,13 +306,17 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, req *openai
 		if out != nil {
 			switch {
 			case out.Answered():
+				effMode := row.StreamMode
+				if openai.ValidMode(out.StreamMode) {
+					effMode = out.StreamMode
+				}
 				effDelay := delay
 				if out.ChunkDelayMS > 0 {
 					effDelay = time.Duration(out.ChunkDelayMS) * time.Millisecond
 				}
-				if effDelay > 0 && out.Answer.Text != "" {
+				if !(effMode == openai.ModeOnce && out.ChunkDelayMS == 0) && effDelay > 0 && out.Answer.Text != "" {
 					if rem := openai.MissingSuffix(emitted.String(), out.Answer.Text); rem != "" {
-						if !streamChunks(r.Context(), sw, enc, rem, row.StreamMode, effDelay) {
+						if !streamChunks(r.Context(), sw, enc, rem, effMode, effDelay) {
 							return
 						}
 					}

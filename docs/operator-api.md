@@ -22,7 +22,7 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 |---|---|
 | `GET /healthz` | Returns `{"ok": true, "version": "..."}`. |
 | `GET /` | Returns service metadata and a hint pointing operators to `/api` and `humangpt attach`. |
-| `GET /api/meta` | Returns `version`, `api_base_url`, `pending` count, `models`, `settings`, `api_key_mode` (`any` or `fixed`), `request_timeout_s`, `operators` count, `auto_rules`, `rules_file`, and `rules_paused`. |
+| `GET /api/meta` | Returns `version`, `api_base_url`, `pending` count, `models`, `settings`, `api_key_mode` (`any` or `fixed`), `request_timeout_s`, `operators` count, `auto_rules`, `rules_file`, `rules_paused`, and `record_dir`. |
 | `GET /api/events` | SSE live-update stream for operator clients. |
 
 ### Requests
@@ -38,6 +38,8 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 | `POST /api/requests/{id}/discard` | Moves a pending request to `discarded` and releases the client with `503` (or a mid-stream error frame). |
 | `POST /api/requests/{id}/timeout` | Moves a pending request to `timed_out` and releases the client with `504` (or a mid-stream error frame). |
 | `POST /api/requests/{id}/requeue` | Moves a finished request back to `pending` and deletes its saved response. |
+| `POST /api/requests/{id}/export/rule` | Appends a saved request and answer as a YAML rule on the server (`{"path": "..."}`, defaults to `RULES_FILE`). Reloads rules when the target matches `RULES_FILE`. |
+| `POST /api/requests/{id}/export/fixture` | Writes a saved request and answer as a replay fixture on the server (`{"dir": "..."}`, defaults to `RECORD_DIR` or `fixtures`). |
 
 ### Templates, settings, and models
 
@@ -46,8 +48,8 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 | `GET /api/templates` | Lists saved templates sorted by name (`{"templates": [...]}`). |
 | `PUT /api/templates/{name}` | Creates or replaces a template with `{"body": "..."}`. |
 | `DELETE /api/templates/{name}` | Deletes a template by name. |
-| `GET /api/settings` | Returns `stream_mode`, `stream_chunk_delay_ms`, `api_key`, `request_timeout_s`, `theme`, `bell`, and `rules_paused`. |
-| `PUT /api/settings` | Updates `stream_mode` (`word-chunk`, `char-chunk`, or `once`), `stream_chunk_delay_ms` (`0`–`10000`), `api_key`, `request_timeout_s` (`0`–`86400`), `theme` (`dark`, `light`, `high-contrast`), `bell`, and `rules_paused`. |
+| `GET /api/settings` | Returns `stream_mode`, `stream_chunk_delay_ms`, `char_grace_ms`, `api_key`, `request_timeout_s`, `theme`, `bell`, and `rules_paused`. |
+| `PUT /api/settings` | Updates `stream_mode` (`word-chunk`, `char-chunk`, or `once`), `stream_chunk_delay_ms` (`0`–`10000`), `char_grace_ms` (`0`–`10000`), `api_key`, `request_timeout_s` (`0`–`86400`), `theme` (`dark`, `light`, `high-contrast`), `bell`, and `rules_paused`. |
 | `POST /api/rules/reload` | Reloads `RULES_FILE` from disk and returns updated `rules` and `auto_rules` counts. |
 | `GET /api/models` | Lists the merged model catalog (`{"models": [...]}`). |
 | `PUT /api/models/{id...}` | Creates or updates model metadata with `{"description": "...", "pricing": ...}`. |
@@ -72,7 +74,8 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
     {"id": "call_1", "name": "get_weather", "arguments": {"city": "Paris"}}
   ],
   "finish_reason": "stop",
-  "chunk_delay_ms": 0
+  "chunk_delay_ms": 0,
+  "stream_mode": "once"
 }
 ```
 
@@ -85,6 +88,8 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
   defaults to `tool_calls` if `tool_calls` is non-empty, otherwise `stop`.
 - Set `refusal` to emit a refusal message (usually with `finish_reason: "content_filter"`).
 - Set `chunk_delay_ms` to pace streaming chunks per request (overriding the Settings default).
+- Set `stream_mode` to override the stream mode for this final submit (`once` skips extra chunk
+  splitting when `chunk_delay_ms` is `0`).
 - Success returns `{"ok": true, "request_id": "...", "state": "answered"|"streamed", "response": {...}}`.
 
 `POST /api/requests/{id}/error` accepts:

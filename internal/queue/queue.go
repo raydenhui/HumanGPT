@@ -26,6 +26,7 @@ type Outcome struct {
 	Body         []byte              // the envelope as stored
 	InjectErr    *openai.InjectError // set when failed via error injection
 	ChunkDelayMS int                 // optional per-answer word delay override
+	StreamMode   string              // optional per-answer stream mode override
 }
 
 // Answered reports whether the outcome carries an answer.
@@ -207,11 +208,16 @@ func (q *Queue) Emitted(id string) string {
 // Answer stores the answer and wakes the parked request. Only the first
 // answer wins; a later one gets store.ErrNotPending.
 func (q *Queue) Answer(id, operator string, stream bool, a openai.Answer, envelope any) error {
-	return q.AnswerWithDelay(id, operator, stream, a, envelope, 0)
+	return q.AnswerWithOptions(id, operator, stream, a, envelope, 0, "")
 }
 
 // AnswerWithDelay stores the answer with a per-answer streaming delay override.
 func (q *Queue) AnswerWithDelay(id, operator string, stream bool, a openai.Answer, envelope any, chunkDelayMS int) error {
+	return q.AnswerWithOptions(id, operator, stream, a, envelope, chunkDelayMS, "")
+}
+
+// AnswerWithOptions stores the answer with optional per-answer streaming delay and mode overrides.
+func (q *Queue) AnswerWithOptions(id, operator string, stream bool, a openai.Answer, envelope any, chunkDelayMS int, streamMode string) error {
 	body, err := json.Marshal(envelope)
 	if err != nil {
 		return err
@@ -226,7 +232,7 @@ func (q *Queue) AnswerWithDelay(id, operator string, stream bool, a openai.Answe
 		return err
 	}
 	if w := q.forget(id); w != nil {
-		w.resolve(&Outcome{State: state, Answer: a, Envelope: envelope, Body: body, ChunkDelayMS: chunkDelayMS})
+		w.resolve(&Outcome{State: state, Answer: a, Envelope: envelope, Body: body, ChunkDelayMS: chunkDelayMS, StreamMode: streamMode})
 	}
 	q.hub.Publish(Event{Type: "request.updated", ID: id, State: state})
 	return nil

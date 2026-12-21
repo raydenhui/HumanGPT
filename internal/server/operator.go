@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/raydenhui/HumanGPT/internal/openai"
 	"github.com/raydenhui/HumanGPT/internal/queue"
+	"github.com/raydenhui/HumanGPT/internal/replay"
 	"github.com/raydenhui/HumanGPT/internal/rules"
 	"github.com/raydenhui/HumanGPT/internal/store"
 )
@@ -28,6 +30,8 @@ func (s *Server) operatorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/requests/{id}/discard", s.apiRelease(store.StateDiscarded))
 	mux.HandleFunc("POST /api/requests/{id}/timeout", s.apiRelease(store.StateTimedOut))
 	mux.HandleFunc("POST /api/requests/{id}/requeue", s.apiRequeue)
+	mux.HandleFunc("POST /api/requests/{id}/export/rule", s.apiExportRule)
+	mux.HandleFunc("POST /api/requests/{id}/export/fixture", s.apiExportFixture)
 	mux.HandleFunc("GET /api/templates", s.apiListTemplates)
 	mux.HandleFunc("PUT /api/templates/{name}", s.apiSaveTemplate)
 	mux.HandleFunc("DELETE /api/templates/{name}", s.apiDeleteTemplate)
@@ -76,6 +80,7 @@ type Meta struct {
 	OperatorCount int          `json:"operators"`
 	AutoRules     int          `json:"auto_rules"`
 	RulesFile     string       `json:"rules_file,omitempty"`
+	RecordDir     string       `json:"record_dir,omitempty"`
 	RulesPaused   bool         `json:"rules_paused"`
 }
 
@@ -94,7 +99,8 @@ func (s *Server) apiMeta(w http.ResponseWriter, r *http.Request) {
 		Version: s.version, APIBaseURL: fmt.Sprintf("%s://%s/v1", scheme, r.Host), Pending: pending,
 		Models: s.Catalog(), Settings: st, APIKeyMode: mode,
 		TimeoutS: int(s.queue.Timeout().Seconds()), OperatorCount: s.hub.Subscribers(),
-		AutoRules: s.currentRules().AutoCount(), RulesFile: s.cfg.RulesFile, RulesPaused: st.RulesPaused,
+		AutoRules: s.currentRules().AutoCount(), RulesFile: s.cfg.RulesFile,
+		RecordDir: s.cfg.RecordDir, RulesPaused: st.RulesPaused,
 	})
 }
 
@@ -214,6 +220,7 @@ type AnswerInput struct {
 	ToolCalls    []ToolCallInput `json:"tool_calls"`
 	FinishReason string          `json:"finish_reason"`
 	ChunkDelayMS int             `json:"chunk_delay_ms"`
+	StreamMode   string          `json:"stream_mode"`
 }
 
 // ToolCallInput is one tool call. Arguments may be a JSON string or a JSON
@@ -249,6 +256,10 @@ func (s *Server) apiAnswer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, e)
 		return
 	}
+	if in.StreamMode != "" && !openai.ValidMode(in.StreamMode) {
+		badRequest(w, "stream_mode must be word-chunk, char-chunk, or once")
+		return
+	}
 	row, err := s.store.GetRequest(r.PathValue("id"))
 	if err != nil {
 		storeError(w, err)
@@ -279,7 +290,7 @@ func (s *Server) apiAnswer(w http.ResponseWriter, r *http.Request) {
 	if operator == "" {
 		operator = "anonymous"
 	}
-	if err := s.queue.AnswerWithDelay(row.ID, operator, row.Stream, answer, envelope, in.ChunkDelayMS); err != nil {
+	if err := s.queue.AnswerWithOptions(row.ID, operator, row.Stream, answer, envelope, in.ChunkDelayMS, in.StreamMode); err != nil {
 		storeError(w, err)
 		return
 	}
@@ -330,6 +341,110 @@ func (s *Server) apiRequeue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": store.StatePending})
+}
+
+func (s *Server) loadSavedRequestAnswer(id string) (*store.Request, openai.Summary, openai.Answer, error) {
+	var sum openai.Summary
+	var ans openai.Answer
+	row, err := s.store.GetRequest(id)
+	if err != nil {
+		return nil, sum, ans, err
+	}
+	resp, err := s.store.GetResponse(row.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, sum, ans, errors.New("request has no saved answer to export")
+		}
+		return nil, sum, ans, err
+	}
+	if err := json.Unmarshal(row.Summary, &sum); err != nil {
+		return nil, sum, ans, err
+	}
+	if err := json.Unmarshal(resp.Answer, &ans); err != nil {
+		return nil, sum, ans, err
+	}
+	return row, sum, ans, nil
+}
+
+func (s *Server) apiExportRule(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Path string `json:"path"`
+	}
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	row, sum, ans, err := s.loadSavedRequestAnswer(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			storeError(w, err)
+			return
+		}
+		badRequest(w, "%s", err.Error())
+		return
+	}
+	target := strings.TrimSpace(in.Path)
+	if target == "" {
+		target = strings.TrimSpace(s.cfg.RulesFile)
+	}
+	if target == "" {
+		target = "humangpt-rules.yaml"
+	}
+	if err := rules.AppendRuleToFile(target, row.ID, row.Endpoint, row.Model, sum, ans); err != nil {
+		badRequest(w, "%s", err.Error())
+		return
+	}
+	reloaded := false
+	total, auto := 0, 0
+	if cfgPath := strings.TrimSpace(s.cfg.RulesFile); cfgPath != "" && filepath.Clean(target) == filepath.Clean(cfgPath) {
+		if t, a, reloadErr := s.reloadRules(); reloadErr == nil {
+			reloaded = true
+			total, auto = t, a
+			s.hub.Publish(queue.Event{Type: "settings.updated"})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "path": target, "reloaded": reloaded, "rules": total, "auto_rules": auto,
+	})
+}
+
+func (s *Server) apiExportFixture(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Dir string `json:"dir"`
+	}
+	if e := decode(r, &in); e != nil {
+		writeError(w, e)
+		return
+	}
+	row, sum, ans, err := s.loadSavedRequestAnswer(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			storeError(w, err)
+			return
+		}
+		badRequest(w, "%s", err.Error())
+		return
+	}
+	dir := strings.TrimSpace(in.Dir)
+	if dir == "" {
+		dir = strings.TrimSpace(s.cfg.RecordDir)
+	}
+	if dir == "" {
+		dir = "fixtures"
+	}
+	rec := s.recorder
+	if rec == nil || filepath.Clean(dir) != filepath.Clean(s.cfg.RecordDir) {
+		rec, err = replay.NewRecorder(dir)
+		if err != nil {
+			badRequest(w, "%s", err.Error())
+			return
+		}
+	}
+	if err := rec.Record(row.ID, row.Endpoint, row.Model, sum, ans); err != nil {
+		badRequest(w, "%s", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": dir})
 }
 
 // ---------------------------------------------------------------- templates
@@ -389,6 +504,10 @@ func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "stream_chunk_delay_ms must be between 0 and 10000")
 		return
 	}
+	if in.CharGraceMS < 0 || in.CharGraceMS > 10000 {
+		badRequest(w, "char_grace_ms must be between 0 and 10000")
+		return
+	}
 	if in.RequestTimeoutS < 0 || in.RequestTimeoutS > 86400 {
 		badRequest(w, "request_timeout_s must be between 0 and 86400")
 		return
@@ -403,6 +522,7 @@ func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
 	in.APIKey = strings.TrimSpace(in.APIKey)
 	_ = s.store.SetSetting(settingStreamMode, in.StreamMode)
 	_ = s.store.SetSetting(settingChunkDelay, strconv.Itoa(in.ChunkDelayMS))
+	_ = s.store.SetSetting(settingCharGrace, strconv.Itoa(in.CharGraceMS))
 	if in.RequestTimeoutS != cur.RequestTimeoutS {
 		_ = s.store.SetSetting(settingRequestTimeoutS, strconv.Itoa(in.RequestTimeoutS))
 		s.queue.SetTimeout(time.Duration(in.RequestTimeoutS) * time.Second)

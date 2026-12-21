@@ -48,6 +48,7 @@ type Meta struct {
 	OperatorCount   int          `json:"operators"`
 	AutoRules       int          `json:"auto_rules"`
 	RulesFile       string       `json:"rules_file,omitempty"`
+	RecordDir       string       `json:"record_dir,omitempty"`
 	RulesPaused     bool         `json:"rules_paused"`
 }
 
@@ -55,6 +56,7 @@ type Meta struct {
 type Settings struct {
 	StreamMode      string `json:"stream_mode"`
 	ChunkDelayMS    int    `json:"stream_chunk_delay_ms"`
+	CharGraceMS     int    `json:"char_grace_ms"`
 	APIKey          string `json:"api_key"`
 	RequestTimeoutS int    `json:"request_timeout_s"`
 	Theme           string `json:"theme"`
@@ -119,6 +121,7 @@ type AnswerInput struct {
 	ToolCalls    []ToolCallInput `json:"tool_calls,omitempty"`
 	FinishReason string          `json:"finish_reason,omitempty"`
 	ChunkDelayMS int             `json:"chunk_delay_ms,omitempty"`
+	StreamMode   string          `json:"stream_mode,omitempty"`
 }
 
 // ErrorInput is the body of POST /api/requests/{id}/error.
@@ -409,6 +412,42 @@ func (c *Client) ReloadRules(ctx context.Context) (int, int, error) {
 	return out.Rules, out.AutoRules, nil
 }
 
+// ExportRuleResult describes the outcome of exporting a request as a YAML rule on the server.
+type ExportRuleResult struct {
+	Path      string `json:"path"`
+	Reloaded  bool   `json:"reloaded"`
+	Rules     int    `json:"rules"`
+	AutoRules int    `json:"auto_rules"`
+}
+
+// ExportRule appends an answered request as a YAML rule on the server.
+func (c *Client) ExportRule(ctx context.Context, id, path string) (*ExportRuleResult, error) {
+	var out ExportRuleResult
+	in := map[string]string{}
+	if strings.TrimSpace(path) != "" {
+		in["path"] = path
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/requests/"+url.PathEscape(id)+"/export/rule", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExportFixture saves an answered request as a replay fixture on the server.
+func (c *Client) ExportFixture(ctx context.Context, id, dir string) (string, error) {
+	var out struct {
+		Dir string `json:"dir"`
+	}
+	in := map[string]string{}
+	if strings.TrimSpace(dir) != "" {
+		in["dir"] = dir
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/requests/"+url.PathEscape(id)+"/export/fixture", in, &out); err != nil {
+		return "", err
+	}
+	return out.Dir, nil
+}
+
 // ResendRequest fires a /v1 request body against this server (for history replay/resend).
 func (c *Client) ResendRequest(ctx context.Context, endpoint string, body json.RawMessage, apiKey string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+endpoint, bytes.NewReader(body))
@@ -419,7 +458,7 @@ func (c *Client) ResendRequest(ctx context.Context, endpoint string, body json.R
 	if strings.TrimSpace(apiKey) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.stream.Do(req)
 	if err != nil {
 		return 0, err
 	}
