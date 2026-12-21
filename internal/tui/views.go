@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,18 +16,32 @@ import (
 	"github.com/raydenhui/HumanGPT/internal/store"
 )
 
+func (m *Model) composerHeight(paneH, extra int) int {
+	if m.composerExpanded {
+		compH := max(8, paneH/2)
+		maxAllowed := max(4, paneH-6-extra)
+		if compH > maxAllowed {
+			compH = maxAllowed
+		}
+		if compH < 2 {
+			return 2
+		}
+		return compH
+	}
+	if paneH < 14 {
+		return 2
+	}
+	return 4
+}
+
 func (m *Model) resize() {
 	bodyH := max(6, m.height-4)
 	listW, detailW := m.paneWidths()
 	m.filterInput.Width = max(8, listW-10)
 	innerW := max(20, detailW-4)
 	paneH := m.detailPaneHeight(bodyH)
-	compH := 4
-	if paneH < 14 {
-		compH = 2
-	}
 	m.composer.SetWidth(innerW)
-	m.composer.SetHeight(compH)
+	m.composer.SetHeight(m.composerHeight(paneH, 0))
 	modalInputW := max(24, min(68, m.width-16))
 	m.tplNameInput.Width = max(16, modalInputW-6)
 	m.tplBodyInput.SetWidth(max(24, min(70, m.width-14)))
@@ -74,7 +89,8 @@ func (m *Model) refreshViewport() {
 		if len(m.stagedCalls[sel.ID]) > 0 {
 			extra++
 		}
-		compH := m.composer.Height()
+		compH := m.composerHeight(paneH, extra)
+		m.composer.SetHeight(compH)
 		// 2 border + 1 header + 1 replyLabel + compH + 1-line status bars
 		m.viewport.Height = max(2, paneH-4-compH-extra)
 	} else {
@@ -146,6 +162,8 @@ func (m *Model) View() string {
 		body = m.overlay(body, m.mark("modal:box", m.renderExportModal()), m.width, bodyH)
 	case modalImageViewer:
 		body = m.overlay(body, m.mark("modal:box", m.renderImageViewerModal()), m.width, bodyH)
+	case modalConfirm:
+		body = m.overlay(body, m.mark("modal:box", m.renderConfirmModal()), m.width, bodyH)
 	}
 
 	return m.zones.scan(lipgloss.JoinVertical(lipgloss.Left, header, body, footer))
@@ -241,6 +259,8 @@ func (m *Model) renderFooter() string {
 		hints = []footerHint{{"1 / y", "copy YAML", "opt1"}, {"2", "append file", "opt2"}, {"3", "save fixture", "opt3"}, {"Esc", "close", "esc"}}
 	case m.modal == modalImageViewer:
 		hints = []footerHint{{"←/→", "prev/next", "next-img"}, {"o", "open external", "open"}, {"v / Esc", "close", "esc"}}
+	case m.modal == modalConfirm:
+		hints = []footerHint{{"y / Enter", "confirm", "confirm-yes"}, {"n / Esc", "cancel", "confirm-no"}}
 	case m.filtering:
 		hints = []footerHint{{"Enter", "apply filter", "enter"}, {"Esc", "clear", "esc"}}
 	case m.composing:
@@ -377,8 +397,20 @@ func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, t
 			if it.Images > 0 {
 				flags += fmt.Sprintf(" %di", it.Images)
 			}
-			age := formatAge(it.CreatedAt)
+			age := formatAgeAt(it.CreatedAt, m.now())
 			line1 := fmt.Sprintf("%-6s %-4s%s %s", shortID(it.ID), tag, flags, age)
+			if it.State == store.StatePending {
+				if rem, warn, ok := m.formatTimeoutRemaining(it.CreatedAt); ok {
+					if warn {
+						line1 += " " + m.theme.toastError.Render(rem)
+					} else {
+						line1 += " " + m.theme.muted.Render(rem)
+					}
+				}
+				if !it.LiveClient {
+					line1 += " " + m.theme.toastError.Render("[no client]")
+				}
+			}
 			if it.ClaimedBy != nil && *it.ClaimedBy != "" && it.State == store.StatePending {
 				line1 += " @" + *it.ClaimedBy
 			}
@@ -443,6 +475,18 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 		}
 		header += "  " + m.theme.keyHint.Render(badge)
 	}
+	if sel.State == store.StatePending {
+		if !sel.LiveClient {
+			header += "  " + m.theme.toastError.Render("[no client]")
+		}
+		if rem, warn, ok := m.formatTimeoutRemaining(sel.CreatedAt); ok {
+			if warn {
+				header += "  " + m.theme.toastError.Render("["+rem+"]")
+			} else {
+				header += "  " + m.theme.muted.Render("["+rem+"]")
+			}
+		}
+	}
 
 	parts := []string{truncate(header, innerW), m.mark("detail:vp", m.viewport.View())}
 
@@ -461,10 +505,14 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 				replyLabel += " · " + rf.Kind + " (Ctrl+G skeleton)"
 			}
 		}
+		expandHint := "z expand"
+		if m.composerExpanded {
+			expandHint = "z shrink"
+		}
 		if m.composing {
-			replyLabel = m.theme.sectionTitle.Render(truncate(replyLabel+" — typing", innerW))
+			replyLabel = m.theme.sectionTitle.Render(truncate(replyLabel+" — typing · Ctrl+E editor · Alt+z "+strings.TrimPrefix(expandHint, "z "), innerW))
 		} else {
-			replyLabel = m.theme.muted.Render(truncate(replyLabel+" — Enter to type", innerW))
+			replyLabel = m.theme.muted.Render(truncate(replyLabel+" — Enter to type · "+expandHint, innerW))
 		}
 		if m.detail != nil && m.detail.Request.ID == sel.ID && m.detail.Suggestion != nil {
 			sug := m.detail.Suggestion
@@ -620,7 +668,34 @@ func (m *Model) renderInlineComposer(locked string, width, height int) string {
 	return strings.Join(visible, "\n")
 }
 
+func formatParamsLine(params map[string]any) string {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		v := params[k]
+		var valStr string
+		switch tv := v.(type) {
+		case map[string]any, []any:
+			raw, err := json.Marshal(tv)
+			if err == nil {
+				valStr = string(raw)
+			} else {
+				valStr = fmt.Sprint(tv)
+			}
+		default:
+			valStr = fmt.Sprint(v)
+		}
+		parts = append(parts, k+"="+valStr)
+	}
+	return "Params: " + strings.Join(parts, " · ")
+}
+
 func (m *Model) renderDetailContent(w int) string {
+	m.lastMsgLine = 0
 	if m.detail == nil {
 		return m.theme.muted.Render("Loading request...")
 	}
@@ -667,8 +742,14 @@ func (m *Model) renderDetailContent(w int) string {
 	if len(metaBadges) > 0 {
 		b.WriteString(strings.Join(metaBadges, "  ") + "\n\n")
 	}
+	if len(sum.Params) > 0 {
+		b.WriteString(m.theme.muted.Render(wrapText(formatParamsLine(sum.Params), max(16, w-2))) + "\n\n")
+	}
 
-	for _, msg := range sum.Messages {
+	for i, msg := range sum.Messages {
+		if i == len(sum.Messages)-1 {
+			m.lastMsgLine = strings.Count(b.String(), "\n")
+		}
 		badge := m.theme.roleBadge(msg.Role).Render(msg.Role)
 		if msg.ToolCallID != "" {
 			if fnName := callNames[msg.ToolCallID]; fnName != "" {
@@ -678,14 +759,31 @@ func (m *Model) renderDetailContent(w int) string {
 		}
 		b.WriteString(badge + "\n")
 		if msg.Text != "" {
-			text := msg.Text
-			if msg.Role == "tool" || msg.ToolCallID != "" {
-				var buf bytes.Buffer
-				if json.Indent(&buf, []byte(strings.TrimSpace(text)), "", "  ") == nil {
-					text = buf.String()
+			isSys := msg.Role == "system" || msg.Role == "developer"
+			nlCount := strings.Count(msg.Text, "\n")
+			if isSys && !m.expandSystem && (nlCount >= 6 || len(msg.Text) > 400) {
+				firstLine := ""
+				for _, line := range strings.Split(msg.Text, "\n") {
+					if t := strings.TrimSpace(line); t != "" {
+						firstLine = t
+						break
+					}
 				}
+				lineCount := nlCount + 1
+				suffix := fmt.Sprintf("… (%d lines, %d chars — press s to expand)", lineCount, len(msg.Text))
+				headW := max(10, w-2-lipgloss.Width(suffix))
+				summary := truncate(firstLine, headW) + suffix
+				b.WriteString(m.theme.muted.Render(summary) + "\n")
+			} else {
+				text := msg.Text
+				if msg.Role == "tool" || msg.ToolCallID != "" {
+					var buf bytes.Buffer
+					if json.Indent(&buf, []byte(strings.TrimSpace(text)), "", "  ") == nil {
+						text = buf.String()
+					}
+				}
+				b.WriteString(wrapText(text, max(16, w-2)) + "\n")
 			}
-			b.WriteString(wrapText(text, max(16, w-2)) + "\n")
 		}
 		for idx, img := range msg.Images {
 			tag := "[image]"
@@ -710,14 +808,26 @@ func (m *Model) renderDetailContent(w int) string {
 	}
 
 	if len(sum.Tools) > 0 {
-		b.WriteString(m.theme.sectionTitle.Render("Tools offered") + "\n")
-		for _, t := range sum.Tools {
-			b.WriteString("  • " + m.theme.keyHint.Render(t.Name) + "\n")
-			if t.Description != "" {
-				b.WriteString("    " + strings.ReplaceAll(wrapText(t.Description, max(16, w-6)), "\n", "\n    ") + "\n")
-			}
+		totalDescChars := 0
+		names := make([]string, len(sum.Tools))
+		for i, t := range sum.Tools {
+			totalDescChars += len(t.Description)
+			names[i] = t.Name
 		}
-		b.WriteString("\n")
+		if !m.expandTools && (len(sum.Tools) > 3 || totalDescChars > 400) {
+			b.WriteString(m.theme.sectionTitle.Render(fmt.Sprintf("Tools offered (%d)", len(sum.Tools))) +
+				" " + m.theme.muted.Render("— press S to expand") + "\n")
+			b.WriteString("  " + m.theme.keyHint.Render(wrapText(strings.Join(names, ", "), max(16, w-4))) + "\n\n")
+		} else {
+			b.WriteString(m.theme.sectionTitle.Render("Tools offered") + "\n")
+			for _, t := range sum.Tools {
+				b.WriteString("  • " + m.theme.keyHint.Render(t.Name) + "\n")
+				if t.Description != "" {
+					b.WriteString("    " + strings.ReplaceAll(wrapText(t.Description, max(16, w-6)), "\n", "\n    ") + "\n")
+				}
+			}
+			b.WriteString("\n")
+		}
 	}
 
 	if len(m.detail.Response) > 0 && string(m.detail.Response) != "null" {
@@ -829,13 +939,13 @@ func (m *Model) renderHelpModal() string {
 		"HumanGPT TUI Help",
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
-		"Queue:         j/k move · Tab/l scroll · Enter reply · m mode · t tool · e error · v image · a/y/d/x",
-		"Scroll pane:   j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · Tab/Esc back",
-		"Replying:      Ctrl+S / Alt+Enter send · Ctrl+T template · Ctrl+G JSON · Esc exit",
+		"Queue:         j/k move · Tab scroll · Enter reply · m mode · z size · t tool · e err · s/S · d/x",
+		"Scroll pane:   j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · s/S fold · Tab/Esc back",
+		"Replying:      Ctrl+S/Alt+Enter send · Ctrl+E editor · Alt+z size · Ctrl+T tpl · Ctrl+G JSON",
 		"Tool modal:    Enter form · Tab scroll desc · g gen · Ctrl+J raw · Ctrl+E editor",
-		"History:       j/k move · Tab/l scroll · v image · E export · f resend · y copy · R requeue",
-		"Templates:     n new · e edit · d delete",
-		"Settings:      m mode · +/-/D delay · t timeout · p theme · b bell · a/v/Y key · c · u/R",
+		"History:       j/k move · Tab scroll · s/S fold · v image · E export · f resend · y copy · R",
+		"Templates:     n new · e edit · d delete (confirms)",
+		"Settings:      m mode · +/-/D delay · g grace · t timeout · p theme · b bell · a/v/Y key · u/R",
 		"",
 		"Press ? or Esc to close.",
 	}
@@ -1205,11 +1315,57 @@ func wrapText(s string, width int) string {
 	return strings.Join(out, "\n")
 }
 
+func (m *Model) renderConfirmModal() string {
+	modalW := min(64, max(40, m.width-8))
+	innerW := max(20, modalW-6)
+	yesLabel := "y / Enter Confirm"
+	if m.confirm.confirmKey != "" && m.confirm.confirmKey != "y" {
+		yesLabel = fmt.Sprintf("y / %s / Enter Confirm", m.confirm.confirmKey)
+	}
+	yesBtn := m.mark("confirm:yes", m.theme.keyHint.Render("["+yesLabel+"]"))
+	noBtn := m.mark("confirm:no", m.theme.muted.Render("[n / Esc Cancel]"))
+	lines := []string{
+		m.theme.sectionTitle.Render(truncate(m.confirm.title, innerW)),
+		"",
+		wrapText(m.confirm.detail, innerW),
+		"",
+		yesBtn + "   " + noBtn,
+	}
+	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) formatTimeoutRemaining(createdAt float64) (label string, warn, ok bool) {
+	if m.settings.RequestTimeoutS <= 0 || createdAt <= 0 {
+		return "", false, false
+	}
+	elapsed := m.now().Sub(time.Unix(0, int64(createdAt*1e9)))
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	rem := time.Duration(m.settings.RequestTimeoutS)*time.Second - elapsed
+	if rem <= 0 {
+		return "expired", true, true
+	}
+	warn = rem <= 30*time.Second
+	switch {
+	case rem < time.Minute:
+		return fmt.Sprintf("%ds left", int(rem.Seconds())), warn, true
+	case rem < time.Hour:
+		return fmt.Sprintf("%dm left", int(rem.Minutes())), warn, true
+	default:
+		return fmt.Sprintf("%dh left", int(rem.Hours())), warn, true
+	}
+}
+
 func formatAge(createdAt float64) string {
+	return formatAgeAt(createdAt, time.Now())
+}
+
+func formatAgeAt(createdAt float64, now time.Time) string {
 	if createdAt <= 0 {
 		return "0s"
 	}
-	d := time.Since(time.Unix(0, int64(createdAt*1e9)))
+	d := now.Sub(time.Unix(0, int64(createdAt*1e9)))
 	if d < 0 {
 		d = 0
 	}

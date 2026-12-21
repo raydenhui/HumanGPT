@@ -165,17 +165,19 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		id := m.models[m.settingsIdx].ID
 		c, base := m.client, m.ctx
-		return m, func() tea.Msg {
-			ctx, cancel := opContext(base)
-			defer cancel()
-			err := c.DeleteModel(ctx, id)
-			if err != nil {
-				if apiErr, ok := err.(*client.Error); ok && apiErr.Status == 404 {
-					err = fmt.Errorf("cannot delete %s (defined in models.json)", id)
+		m.openConfirm("Delete Model?", "Delete model metadata for "+id+"?", "d", func() tea.Cmd {
+			return func() tea.Msg {
+				ctx, cancel := opContext(base)
+				defer cancel()
+				err := c.DeleteModel(ctx, id)
+				if err != nil {
+					if apiErr, ok := err.(*client.Error); ok && apiErr.Status == 404 {
+						err = fmt.Errorf("cannot delete %s (defined in models.json)", id)
+					}
 				}
+				return modelSavedMsg{err: err}
 			}
-			return modelSavedMsg{err: err}
-		}
+		})
 	}
 	return m, nil
 }

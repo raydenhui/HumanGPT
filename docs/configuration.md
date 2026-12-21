@@ -26,11 +26,14 @@ off.
 ## Command line
 
 ```sh
-humangpt [--host HOST] [--port PORT] [--db PATH] [--models PATH] [--rules FILE] [--record DIR] [--replay DIR] [--operator NAME] [--env-file PATH]
+humangpt [--host HOST] [--port PORT] [--db PATH] [--models PATH] [--rules FILE] [--record DIR] [--replay DIR] [--operator NAME] [--no-mouse] [--env-file PATH]
 humangpt serve [same server flags]
-humangpt attach [url] [--token TOKEN] [--operator NAME]
+humangpt attach [url] [--token TOKEN] [--operator NAME] [--no-mouse]
 humangpt rules check <file>
 ```
+
+Pass `--no-mouse` on `humangpt` or `humangpt attach` to disable TUI mouse capture when you prefer
+native terminal text selection.
 
 ## Security
 

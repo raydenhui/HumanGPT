@@ -249,3 +249,46 @@ func waitPending(t *testing.T, addr string) {
 	}
 	t.Fatal("request never parked")
 }
+
+func TestNoMouseFlagPassedToTUI(t *testing.T) {
+	orig := tuiRunner
+	t.Cleanup(func() { tuiRunner = orig })
+
+	// Default runTUI with --no-mouse.
+	var gotDisable bool
+	tuiRunner = func(ctx context.Context, opts tui.Options) error {
+		gotDisable = opts.DisableMouse
+		return nil
+	}
+	var out, errb bytes.Buffer
+	db := filepath.Join(t.TempDir(), "nomouse.db")
+	env := filepath.Join(t.TempDir(), "none")
+	if code := run([]string{"--env-file", env, "--db", db, "--port", "0", "--no-mouse"}, &out, &errb); code != 0 {
+		t.Fatalf("runTUI --no-mouse code=%d err=%s", code, errb.String())
+	}
+	if !gotDisable {
+		t.Fatal("expected DisableMouse=true for humangpt --no-mouse")
+	}
+
+	// Attach with --no-mouse against a live server.
+	cfg, _ := config.Load("", func(string) (string, bool) { return "", false })
+	cfg.Port = 0
+	cfg.DBPath = filepath.Join(t.TempDir(), "attach-nm.db")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- runServer(ctx, cfg, io.Discard, ready) }()
+	addr := "http://" + localAddr(<-ready)
+
+	gotDisable = false
+	errb.Reset()
+	if code := run([]string{"attach", addr, "--no-mouse"}, &out, &errb); code != 0 {
+		t.Fatalf("attach --no-mouse code=%d err=%s", code, errb.String())
+	}
+	if !gotDisable {
+		t.Fatal("expected DisableMouse=true for humangpt attach --no-mouse")
+	}
+	cancel()
+	<-done
+}

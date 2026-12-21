@@ -38,20 +38,35 @@ const (
 	modalSnippet
 	modalExport
 	modalImageViewer
+	modalConfirm
 )
+
+type confirmState struct {
+	title      string
+	detail     string
+	confirmKey string
+	run        func() tea.Cmd
+}
+
+type ageTickMsg struct{}
 
 // Options configures the operator TUI.
 type Options struct {
-	Client      *client.Client
-	ServerLabel string
-	DisableSSE  bool // skips the background SSE stream (used by deterministic tests)
+	Client       *client.Client
+	ServerLabel  string
+	DisableSSE   bool // skips the background SSE stream (used by deterministic tests)
+	DisableMouse bool // disables terminal mouse cell motion capture
 }
 
 // Run launches the interactive Bubble Tea program and blocks until it exits.
 func Run(ctx context.Context, opts Options) error {
 	m := New(opts)
 	m.ctx = ctx
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
+	progOpts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithContext(ctx)}
+	if !opts.DisableMouse {
+		progOpts = append(progOpts, tea.WithMouseCellMotion())
+	}
+	p := tea.NewProgram(m, progOpts...)
 	_, err := p.Run()
 	return err
 }
@@ -95,23 +110,27 @@ type Model struct {
 	filtering   bool
 	filterInput textinput.Model
 
-	detail      *client.RequestDetail
-	detailID    string
-	detailFocus bool
-	showRaw     bool
-	viewport    viewport.Model
+	detail       *client.RequestDetail
+	detailID     string
+	detailFocus  bool
+	showRaw      bool
+	expandSystem bool
+	expandTools  bool
+	lastMsgLine  int
+	viewport     viewport.Model
 
-	composer      textarea.Model
-	composing     bool
-	drafts        map[string]string
-	locked        map[string]string
-	modeOverrides map[string]string
-	charBufs      map[string]*CharBuffer
-	charSeq       map[string]int
-	nowFunc       func() time.Time
-	stagedCalls   map[string][]openai.ToolCall
-	toolModal     toolModal
-	errorModal    errorModal
+	composer         textarea.Model
+	composing        bool
+	composerExpanded bool
+	drafts           map[string]string
+	locked           map[string]string
+	modeOverrides    map[string]string
+	charBufs         map[string]*CharBuffer
+	charSeq          map[string]int
+	nowFunc          func() time.Time
+	stagedCalls      map[string][]openai.ToolCall
+	toolModal        toolModal
+	errorModal       errorModal
 
 	deltaQueue    []deltaWork
 	deltaInFlight bool
@@ -137,9 +156,11 @@ type Model struct {
 	timeoutInput   textinput.Model
 	imageViewerIdx int
 
-	toast      string
-	toastIsErr bool
-	toastSeq   int
+	toast         string
+	toastIsErr    bool
+	toastSeq      int
+	confirm       confirmState
+	ageTickActive bool
 
 	zones               *zoneManager
 	selection           textSelection
@@ -463,6 +484,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case ageTickMsg:
+		m.ageTickActive = false
+		return m, m.ensureAgeTick()
+
 	case metaLoadedMsg:
 		if msg.err != nil {
 			m.connected = false
@@ -489,10 +514,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.pending = msg.items
 		m.pendingIdx = clampIdx(m.pendingIdx, len(m.pending))
-		if m.activeTab == tabQueue {
-			return m, m.ensureSelectedDetail()
+		var cmds []tea.Cmd
+		if tick := m.ensureAgeTick(); tick != nil {
+			cmds = append(cmds, tick)
 		}
-		return m, nil
+		if m.activeTab == tabQueue {
+			if det := m.ensureSelectedDetail(); det != nil {
+				cmds = append(cmds, det)
+			}
+		}
+		return m, tea.Batch(cmds...)
 
 	case detailLoadedMsg:
 		if msg.err != nil {
@@ -514,7 +545,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncComposerToSelected()
 		m.refreshViewport()
 		if changed {
-			m.viewport.GotoTop()
+			if len(m.detail.Summary.Messages) > 1 && m.lastMsgLine >= max(1, m.viewport.Height-2) {
+				m.viewport.SetYOffset(max(0, m.lastMsgLine-1))
+			} else {
+				m.viewport.GotoTop()
+			}
 		}
 		return m, nil
 
@@ -582,6 +617,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if readErr != nil {
 			return m, m.setToast(readErr.Error(), true)
+		}
+		if msg.target == "composer" {
+			content := strings.TrimSuffix(string(raw), "\n")
+			if msg.requestID != "" {
+				m.drafts[msg.requestID] = content
+				if sel := m.selectedItem(); sel != nil && sel.ID == msg.requestID {
+					m.composing = true
+					m.composer.SetValue(content)
+					m.composer.Focus()
+					m.composer.CursorEnd()
+				}
+			} else {
+				m.composing = true
+				m.composer.SetValue(content)
+				m.composer.Focus()
+				m.composer.CursorEnd()
+			}
+			return m, m.setToast("Loaded reply from editor", false)
 		}
 		trimmed := strings.TrimSpace(string(raw))
 		if msg.fromForm && m.applyJSONToToolForm(trimmed) {
@@ -758,6 +811,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleExportModalKey(msg)
 	case modalImageViewer:
 		return m.handleImageViewerKey(msg)
+	case modalConfirm:
+		return m.handleConfirmModalKey(msg)
 	}
 
 	if m.filtering {
@@ -795,6 +850,46 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleTemplatesKey(msg)
 	case tabSettings:
 		return m.handleSettingsKey(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) ensureAgeTick() tea.Cmd {
+	if m.disableSSE || len(m.pending) == 0 || m.ageTickActive {
+		return nil
+	}
+	m.ageTickActive = true
+	return tea.Tick(time.Second, func(time.Time) tea.Msg {
+		return ageTickMsg{}
+	})
+}
+
+func (m *Model) openConfirm(title, detail, confirmKey string, run func() tea.Cmd) {
+	m.clearSelection()
+	m.confirm = confirmState{
+		title:      title,
+		detail:     detail,
+		confirmKey: confirmKey,
+		run:        run,
+	}
+	m.modal = modalConfirm
+}
+
+func (m *Model) handleConfirmModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := msg.String()
+	switch {
+	case s == "y" || s == "Y" || msg.Type == tea.KeyEnter || (m.confirm.confirmKey != "" && s == m.confirm.confirmKey):
+		run := m.confirm.run
+		m.confirm = confirmState{}
+		m.closeModal(modalConfirm)
+		if run != nil {
+			return m, run()
+		}
+		return m, nil
+	case s == "n" || s == "N" || s == "q" || msg.Type == tea.KeyEsc:
+		m.confirm = confirmState{}
+		m.closeModal(modalConfirm)
+		return m, nil
 	}
 	return m, nil
 }

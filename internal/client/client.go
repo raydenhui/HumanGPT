@@ -92,6 +92,7 @@ type RequestItem struct {
 	Tools        []string `json:"tools"`
 	Images       int      `json:"images"`
 	PromptTokens int      `json:"prompt_tokens"`
+	LiveClient   bool     `json:"live_client"`
 }
 
 // RequestDetail is returned by GET /api/requests/{id}.
