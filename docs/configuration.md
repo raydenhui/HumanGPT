@@ -13,7 +13,8 @@ off.
 | `OPENAI_API_KEY` | *(unset)* | Unset: any Bearer key, or none, is accepted. Set: `/v1/*` calls must send exactly this key or get `401 invalid_api_key`. |
 | `OPERATOR_TOKEN` | *(unset)* | Optional Bearer token required for `/api/*` and `humangpt attach`. Needed when binding to `0.0.0.0` outside localhost. |
 | `MOCK_REQUEST_TIMEOUT_S` | `600` | How long a request may wait before its client gets `504 request_timeout`. `0` turns the timeout off. |
-| `MOCK_STREAM_CHUNK_DELAY_MS` | `0` | Pause between words (or grace delay before locking characters in `char-chunk` mode). `0` sends right away. |
+| `MOCK_STREAM_CHUNK_DELAY_MS` | `0` | Pause between words or chunks while streaming. `0` sends right away. |
+| `MOCK_CHAR_GRACE_MS` | `250` | Grace delay before locking characters in `char-chunk` mode. `0` locks at once. |
 | `MOCK_STREAM_MODE` | `word-chunk` | Default stream mode: `word-chunk`, `char-chunk`, or `once`. Settings can change it live. |
 | `MODELS_CONFIG` | `models.json` | JSON model list: `{"models": [{"id", "created", "owned_by"}]}`. |
 | `RULES_FILE` | *(unset)* | Path to a YAML rules file (`--rules` overrides it). See [automation.md](automation.md). |
