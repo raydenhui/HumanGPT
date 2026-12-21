@@ -168,6 +168,14 @@ func (q *Queue) waiter(id string) *Waiter {
 	return q.waiters[id]
 }
 
+// HasWaiter reports whether a live HTTP client is still waiting on id.
+func (q *Queue) HasWaiter(id string) bool {
+	q.mu.Lock()
+	w, ok := q.waiters[id]
+	q.mu.Unlock()
+	return ok && !w.Ended()
+}
+
 func (q *Queue) forget(id string) *Waiter {
 	q.mu.Lock()
 	defer q.mu.Unlock()

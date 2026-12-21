@@ -103,12 +103,14 @@ func (m *Model) handleTemplatesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		name := m.templates[m.tplIdx].Name
 		c, base := m.client, m.ctx
-		return m, func() tea.Msg {
-			ctx, cancel := opContext(base)
-			defer cancel()
-			err := c.DeleteTemplate(ctx, name)
-			return actionDoneMsg{toast: "Deleted template " + name, err: err, reloadTemplates: err == nil}
-		}
+		m.openConfirm("Delete Template?", "Delete template "+name+"?", "d", func() tea.Cmd {
+			return func() tea.Msg {
+				ctx, cancel := opContext(base)
+				defer cancel()
+				err := c.DeleteTemplate(ctx, name)
+				return actionDoneMsg{toast: "Deleted template " + name, err: err, reloadTemplates: err == nil}
+			}
+		})
 	}
 	return m, nil
 }

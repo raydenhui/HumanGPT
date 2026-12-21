@@ -147,6 +147,8 @@ func (m *Model) View() string {
 		body = m.overlay(body, m.mark("modal:box", m.renderExportModal()), m.width, bodyH)
 	case modalImageViewer:
 		body = m.overlay(body, m.mark("modal:box", m.renderImageViewerModal()), m.width, bodyH)
+	case modalConfirm:
+		body = m.overlay(body, m.mark("modal:box", m.renderConfirmModal()), m.width, bodyH)
 	}
 
 	return m.zones.scan(lipgloss.JoinVertical(lipgloss.Left, header, body, footer))
@@ -242,6 +244,8 @@ func (m *Model) renderFooter() string {
 		hints = []footerHint{{"1 / y", "copy YAML", "opt1"}, {"2", "append file", "opt2"}, {"3", "save fixture", "opt3"}, {"Esc", "close", "esc"}}
 	case m.modal == modalImageViewer:
 		hints = []footerHint{{"←/→", "prev/next", "next-img"}, {"o", "open external", "open"}, {"v / Esc", "close", "esc"}}
+	case m.modal == modalConfirm:
+		hints = []footerHint{{"y / Enter", "confirm", "confirm-yes"}, {"n / Esc", "cancel", "confirm-no"}}
 	case m.filtering:
 		hints = []footerHint{{"Enter", "apply filter", "enter"}, {"Esc", "clear", "esc"}}
 	case m.composing:
@@ -378,8 +382,20 @@ func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, t
 			if it.Images > 0 {
 				flags += fmt.Sprintf(" %di", it.Images)
 			}
-			age := formatAge(it.CreatedAt)
+			age := formatAgeAt(it.CreatedAt, m.now())
 			line1 := fmt.Sprintf("%-6s %-4s%s %s", shortID(it.ID), tag, flags, age)
+			if it.State == store.StatePending {
+				if rem, warn, ok := m.formatTimeoutRemaining(it.CreatedAt); ok {
+					if warn {
+						line1 += " " + m.theme.toastError.Render(rem)
+					} else {
+						line1 += " " + m.theme.muted.Render(rem)
+					}
+				}
+				if !it.LiveClient {
+					line1 += " " + m.theme.toastError.Render("[no client]")
+				}
+			}
 			if it.ClaimedBy != nil && *it.ClaimedBy != "" && it.State == store.StatePending {
 				line1 += " @" + *it.ClaimedBy
 			}
@@ -443,6 +459,18 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 			badge = fmt.Sprintf("[SCROLL %d%% · j/k/↑/↓ · Tab back]", pct)
 		}
 		header += "  " + m.theme.keyHint.Render(badge)
+	}
+	if sel.State == store.StatePending {
+		if !sel.LiveClient {
+			header += "  " + m.theme.toastError.Render("[no client]")
+		}
+		if rem, warn, ok := m.formatTimeoutRemaining(sel.CreatedAt); ok {
+			if warn {
+				header += "  " + m.theme.toastError.Render("["+rem+"]")
+			} else {
+				header += "  " + m.theme.muted.Render("["+rem+"]")
+			}
+		}
 	}
 
 	parts := []string{truncate(header, innerW), m.mark("detail:vp", m.viewport.View())}
@@ -1268,11 +1296,57 @@ func wrapText(s string, width int) string {
 	return strings.Join(out, "\n")
 }
 
+func (m *Model) renderConfirmModal() string {
+	modalW := min(64, max(40, m.width-8))
+	innerW := max(20, modalW-6)
+	yesLabel := "y / Enter Confirm"
+	if m.confirm.confirmKey != "" && m.confirm.confirmKey != "y" {
+		yesLabel = fmt.Sprintf("y / %s / Enter Confirm", m.confirm.confirmKey)
+	}
+	yesBtn := m.mark("confirm:yes", m.theme.keyHint.Render("["+yesLabel+"]"))
+	noBtn := m.mark("confirm:no", m.theme.muted.Render("[n / Esc Cancel]"))
+	lines := []string{
+		m.theme.sectionTitle.Render(truncate(m.confirm.title, innerW)),
+		"",
+		wrapText(m.confirm.detail, innerW),
+		"",
+		yesBtn + "   " + noBtn,
+	}
+	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) formatTimeoutRemaining(createdAt float64) (label string, warn, ok bool) {
+	if m.settings.RequestTimeoutS <= 0 || createdAt <= 0 {
+		return "", false, false
+	}
+	elapsed := m.now().Sub(time.Unix(0, int64(createdAt*1e9)))
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	rem := time.Duration(m.settings.RequestTimeoutS)*time.Second - elapsed
+	if rem <= 0 {
+		return "expired", true, true
+	}
+	warn = rem <= 30*time.Second
+	switch {
+	case rem < time.Minute:
+		return fmt.Sprintf("%ds left", int(rem.Seconds())), warn, true
+	case rem < time.Hour:
+		return fmt.Sprintf("%dm left", int(rem.Minutes())), warn, true
+	default:
+		return fmt.Sprintf("%dh left", int(rem.Hours())), warn, true
+	}
+}
+
 func formatAge(createdAt float64) string {
+	return formatAgeAt(createdAt, time.Now())
+}
+
+func formatAgeAt(createdAt float64, now time.Time) string {
 	if createdAt <= 0 {
 		return "0s"
 	}
-	d := time.Since(time.Unix(0, int64(createdAt*1e9)))
+	d := now.Sub(time.Unix(0, int64(createdAt*1e9)))
 	if d < 0 {
 		d = 0
 	}

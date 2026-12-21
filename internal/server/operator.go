@@ -113,6 +113,7 @@ type RequestItem struct {
 	Tools        []string `json:"tools"`
 	Images       int      `json:"images"`
 	PromptTokens int      `json:"prompt_tokens"`
+	LiveClient   bool     `json:"live_client"`
 }
 
 func toItem(r *store.Request) RequestItem {
@@ -136,7 +137,11 @@ func (s *Server) apiListRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]RequestItem, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, toItem(row))
+		it := toItem(row)
+		if row.State == store.StatePending {
+			it.LiveClient = s.queue.HasWaiter(row.ID)
+		}
+		items = append(items, it)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"requests": items})
 }
@@ -158,7 +163,11 @@ func (s *Server) apiGetRequest(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	d := RequestDetail{Request: toItem(row), Body: row.Body, Response: json.RawMessage("null"), Answer: json.RawMessage("null")}
+	it := toItem(row)
+	if row.State == store.StatePending {
+		it.LiveClient = s.queue.HasWaiter(row.ID)
+	}
+	d := RequestDetail{Request: it, Body: row.Body, Response: json.RawMessage("null"), Answer: json.RawMessage("null")}
 	_ = json.Unmarshal(row.Summary, &d.Summary)
 	if resp, err := s.store.GetResponse(row.ID); err == nil {
 		d.Response, d.Answer = resp.Body, resp.Answer

@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestDetailRendersSortedParamsAndCompactNestedJSON(t *testing.T) {
@@ -126,5 +129,82 @@ func TestMultiTurnAutoScrollsToLatestMessage(t *testing.T) {
 	}
 	if !strings.Contains(h.m.View(), "LATEST_TURN_SENTINEL") {
 		t.Fatalf("expected latest turn visible after auto-scroll:\n%s", h.m.View())
+	}
+}
+
+func TestConfirmModalLiveClientAndTimeoutCountdown(t *testing.T) {
+	h := newTUIHarness(t)
+	now := time.Unix(1700000100, 0)
+	h.m.nowFunc = func() time.Time { return now }
+
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"confirm test"}]}`)
+	h.drive(h.m.Init())
+	id := h.m.pending[0].ID
+
+	// Live waiter is tracked by Queue and exposed via live_client.
+	if !h.srv.Queue().HasWaiter(id) || !h.m.pending[0].LiveClient {
+		t.Fatalf("expected live waiter true, hasWaiter=%v liveClient=%v", h.srv.Queue().HasWaiter(id), h.m.pending[0].LiveClient)
+	}
+	if strings.Contains(h.m.View(), "[no client]") {
+		t.Fatalf("did not expect [no client] badge while HTTP client is parked:\n%s", h.m.View())
+	}
+
+	// Set timeout to 60s and advance clock by 40s -> 20s left countdown shown.
+	h.m.settings.RequestTimeoutS = 60
+	h.m.pending[0].CreatedAt = float64(now.Add(-40 * time.Second).Unix())
+	if view := h.m.View(); !strings.Contains(view, "20s left") {
+		t.Fatalf("expected 20s left countdown:\n%s", view)
+	}
+
+	// Pressing d opens confirmation modal; pressing n cancels without discarding.
+	h.sendKey(keyChar("d"))
+	if h.m.modal != modalConfirm {
+		t.Fatalf("expected modalConfirm on d, got %v", h.m.modal)
+	}
+	_, _ = h.m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	assertViewFits(t, "confirm_modal_80x24", h.m.View(), 24)
+	if !strings.Contains(h.m.View(), "Discard Request?") {
+		t.Fatalf("expected confirmation title:\n%s", h.m.View())
+	}
+	h.sendKey(keyChar("n"))
+	if h.m.modal != modalNone || len(h.m.pending) != 1 {
+		t.Fatalf("expected cancel to keep pending request: modal=%v pending=%d", h.m.modal, len(h.m.pending))
+	}
+
+	// Repeating confirm key ('d' then 'd') discards and releases client with 503.
+	h.sendKey(keyChar("d"))
+	h.sendKey(keyChar("d"))
+	resp := <-ch
+	if resp == nil || resp.StatusCode != 503 {
+		t.Fatalf("expected 503 on confirmed discard, got %+v", resp)
+	}
+	resp.Body.Close()
+	if h.srv.Queue().HasWaiter(id) {
+		t.Fatal("expected HasWaiter=false after discard")
+	}
+
+	// Requeue from History (with confirm) -> pending without live client shows [no client].
+	h.sendKey(keyChar("2"))
+	h.sendKey(keyChar("R"))
+	h.sendKey(keyChar("y"))
+	h.sendKey(keyChar("1"))
+	if len(h.m.pending) != 1 || h.m.pending[0].LiveClient {
+		t.Fatalf("expected requeued pending item with LiveClient=false, got %+v", h.m.pending)
+	}
+	if !strings.Contains(h.m.View(), "[no client]") {
+		t.Fatalf("expected [no client] badge on orphaned requeued item:\n%s", h.m.View())
+	}
+
+	// Click confirm:yes zone after pressing d to verify mouse confirm.
+	h.sendKey(keyChar("d"))
+	_ = h.m.View()
+	yesRect, ok := h.m.zones.rectOf("confirm:yes")
+	if !ok {
+		t.Fatal("missing confirm:yes zone")
+	}
+	_, cmd := h.m.Update(clickAt(yesRect.x+1, yesRect.y, tea.MouseButtonLeft))
+	h.drive(cmd)
+	if len(h.m.pending) != 0 {
+		t.Fatalf("expected mouse click confirm:yes to discard, pending=%d", len(h.m.pending))
 	}
 }

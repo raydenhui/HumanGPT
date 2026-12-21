@@ -119,11 +119,17 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "d":
 		if sel := m.selectedItem(); sel != nil {
-			return m, m.discardCmd(sel.ID)
+			id := sel.ID
+			m.openConfirm("Discard Request?", shortID(id)+" — Returns 503 to the waiting client.", "d", func() tea.Cmd {
+				return m.discardCmd(id)
+			})
 		}
 	case "x":
 		if sel := m.selectedItem(); sel != nil {
-			return m, m.timeoutCmd(sel.ID)
+			id := sel.ID
+			m.openConfirm("Force Timeout?", shortID(id)+" — Returns 504 to the waiting client.", "x", func() tea.Cmd {
+				return m.timeoutCmd(id)
+			})
 		}
 	case "/":
 		m.filtering = true
@@ -191,7 +197,10 @@ func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.resendSelectedCmd()
 	case "R":
 		if sel := m.selectedItem(); sel != nil {
-			return m, m.requeueCmd(sel.ID)
+			id := sel.ID
+			m.openConfirm("Requeue Request?", shortID(id)+" — Deletes saved response and returns request to pending.", "R", func() tea.Cmd {
+				return m.requeueCmd(id)
+			})
 		}
 	case "/":
 		m.filtering = true

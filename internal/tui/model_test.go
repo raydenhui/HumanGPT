@@ -274,6 +274,7 @@ func TestDiscardTimeoutRawHelpAndFilter(t *testing.T) {
 
 	// Discard first (503) and timeout second (504).
 	h.sendKey(keyChar("d"))
+	h.sendKey(keyChar("y"))
 	if r := <-ch1; r.StatusCode != 503 {
 		t.Fatalf("discard status %d", r.StatusCode)
 	} else {
@@ -281,6 +282,7 @@ func TestDiscardTimeoutRawHelpAndFilter(t *testing.T) {
 	}
 
 	h.sendKey(keyChar("x"))
+	h.sendKey(keyChar("y"))
 	if r := <-ch2; r.StatusCode != 504 {
 		t.Fatalf("timeout status %d", r.StatusCode)
 	} else {
@@ -307,6 +309,7 @@ func TestHistoryTabAndRequeue(t *testing.T) {
 	}
 
 	h.sendKey(keyChar("R"))
+	h.sendKey(keyChar("y"))
 	row, _ := h.st.GetRequest(id)
 	if row.State != store.StatePending {
 		t.Fatalf("expected requeued pending, got %s", row.State)
@@ -341,6 +344,7 @@ func TestTemplatesTabCRUD(t *testing.T) {
 
 	// Delete template.
 	h.sendKey(keyChar("d"))
+	h.sendKey(keyChar("y"))
 	if len(h.m.templates) != 0 {
 		t.Fatalf("expected templates deleted, got %+v", h.m.templates)
 	}
@@ -393,12 +397,14 @@ func TestSettingsTabAndModels(t *testing.T) {
 
 	h.sendKey(keyChar("j"))
 	h.sendKey(keyChar("d"))
+	h.sendKey(keyChar("y"))
 	if len(h.m.models) != 1 {
 		t.Fatalf("models after delete=%+v", h.m.models)
 	}
 
 	// Deleting a config-only model shows a friendly error toast.
 	h.sendKey(keyChar("d"))
+	h.sendKey(keyChar("y"))
 	if !h.m.toastIsErr || !strings.Contains(h.m.toast, "models.json") {
 		t.Fatalf("toast=%q isErr=%v", h.m.toast, h.m.toastIsErr)
 	}

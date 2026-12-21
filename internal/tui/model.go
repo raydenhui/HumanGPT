@@ -38,7 +38,17 @@ const (
 	modalSnippet
 	modalExport
 	modalImageViewer
+	modalConfirm
 )
+
+type confirmState struct {
+	title      string
+	detail     string
+	confirmKey string
+	run        func() tea.Cmd
+}
+
+type ageTickMsg struct{}
 
 // Options configures the operator TUI.
 type Options struct {
@@ -140,9 +150,11 @@ type Model struct {
 	timeoutInput   textinput.Model
 	imageViewerIdx int
 
-	toast      string
-	toastIsErr bool
-	toastSeq   int
+	toast         string
+	toastIsErr    bool
+	toastSeq      int
+	confirm       confirmState
+	ageTickActive bool
 
 	zones               *zoneManager
 	selection           textSelection
@@ -466,6 +478,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case ageTickMsg:
+		m.ageTickActive = false
+		return m, m.ensureAgeTick()
+
 	case metaLoadedMsg:
 		if msg.err != nil {
 			m.connected = false
@@ -492,10 +508,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.pending = msg.items
 		m.pendingIdx = clampIdx(m.pendingIdx, len(m.pending))
-		if m.activeTab == tabQueue {
-			return m, m.ensureSelectedDetail()
+		var cmds []tea.Cmd
+		if tick := m.ensureAgeTick(); tick != nil {
+			cmds = append(cmds, tick)
 		}
-		return m, nil
+		if m.activeTab == tabQueue {
+			if det := m.ensureSelectedDetail(); det != nil {
+				cmds = append(cmds, det)
+			}
+		}
+		return m, tea.Batch(cmds...)
 
 	case detailLoadedMsg:
 		if msg.err != nil {
@@ -765,6 +787,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleExportModalKey(msg)
 	case modalImageViewer:
 		return m.handleImageViewerKey(msg)
+	case modalConfirm:
+		return m.handleConfirmModalKey(msg)
 	}
 
 	if m.filtering {
@@ -802,6 +826,46 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleTemplatesKey(msg)
 	case tabSettings:
 		return m.handleSettingsKey(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) ensureAgeTick() tea.Cmd {
+	if m.disableSSE || len(m.pending) == 0 || m.ageTickActive {
+		return nil
+	}
+	m.ageTickActive = true
+	return tea.Tick(time.Second, func(time.Time) tea.Msg {
+		return ageTickMsg{}
+	})
+}
+
+func (m *Model) openConfirm(title, detail, confirmKey string, run func() tea.Cmd) {
+	m.clearSelection()
+	m.confirm = confirmState{
+		title:      title,
+		detail:     detail,
+		confirmKey: confirmKey,
+		run:        run,
+	}
+	m.modal = modalConfirm
+}
+
+func (m *Model) handleConfirmModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := msg.String()
+	switch {
+	case s == "y" || s == "Y" || msg.Type == tea.KeyEnter || (m.confirm.confirmKey != "" && s == m.confirm.confirmKey):
+		run := m.confirm.run
+		m.confirm = confirmState{}
+		m.closeModal(modalConfirm)
+		if run != nil {
+			return m, run()
+		}
+		return m, nil
+	case s == "n" || s == "N" || s == "q" || msg.Type == tea.KeyEsc:
+		m.confirm = confirmState{}
+		m.closeModal(modalConfirm)
+		return m, nil
 	}
 	return m, nil
 }

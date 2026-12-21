@@ -536,6 +536,16 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.modal == modalConfirm {
+		switch m.zones.hit(px, py, "confirm:") {
+		case "confirm:yes":
+			return m.handleConfirmModalKey(tea.KeyMsg{Type: tea.KeyEnter})
+		case "confirm:no":
+			return m.handleConfirmModalKey(tea.KeyMsg{Type: tea.KeyEsc})
+		}
+		return m, nil
+	}
+
 	return m, nil
 }
 
@@ -546,6 +556,14 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 	case "clear-sel":
 		m.clearSelection()
 		return m, nil
+	case "confirm-yes":
+		if m.modal == modalConfirm {
+			return m.handleConfirmModalKey(tea.KeyMsg{Type: tea.KeyEnter})
+		}
+	case "confirm-no":
+		if m.modal == modalConfirm {
+			return m.handleConfirmModalKey(tea.KeyMsg{Type: tea.KeyEsc})
+		}
 	case "esc":
 		m.clearSelection()
 		return m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
@@ -708,17 +726,13 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 		}
 		return m.handleQueueKey(runeKey('T'))
 	case "discard":
-		if sel := m.selectedItem(); sel != nil {
-			return m, m.discardCmd(sel.ID)
-		}
+		return m.handleQueueKey(runeKey('d'))
 	case "export":
 		return m, m.openExportModal()
 	case "resend":
 		return m, m.resendSelectedCmd()
 	case "requeue":
-		if sel := m.selectedItem(); sel != nil {
-			return m, m.requeueCmd(sel.ID)
-		}
+		return m.handleHistoryKey(runeKey('R'))
 	case "new":
 		return m.handleTemplatesKey(runeKey('n'))
 	case "edit":
