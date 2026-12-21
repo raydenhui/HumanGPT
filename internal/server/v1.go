@@ -103,6 +103,19 @@ func previousResponseIDFromBody(endpoint string, body []byte) string {
 	return strings.TrimSpace(doc.PreviousResponseID)
 }
 
+func parallelToolCallsFromBody(body []byte) *bool {
+	if len(body) == 0 {
+		return nil
+	}
+	var doc struct {
+		ParallelToolCalls *bool `json:"parallel_tool_calls"`
+	}
+	if json.Unmarshal(body, &doc) != nil {
+		return nil
+	}
+	return doc.ParallelToolCalls
+}
+
 func (s *Server) expandPreviousResponse(req *openai.Request) (string, *openai.APIError) {
 	if req.Endpoint != openai.EndpointResponses {
 		return "", nil
@@ -318,6 +331,7 @@ func (s *Server) serveImmediateAnswer(
 		RequestID: row.ID, Model: row.Model, PromptTokens: req.Summary.PromptTokens,
 		Created: int64(row.CreatedAt), ToolChoice: req.Summary.ToolChoice,
 		PreviousResponseID: previousResponseIDFromBody(row.Endpoint, row.Body),
+		ParallelToolCalls:  parallelToolCallsFromBody(row.Body),
 	}
 	env := s.buildEnvelope(row.Endpoint, meta, ans)
 	body, _ := json.Marshal(env)
@@ -443,6 +457,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, req *openai
 		RequestID: row.ID, Model: row.Model, PromptTokens: req.Summary.PromptTokens,
 		Created: int64(row.CreatedAt), ToolChoice: req.Summary.ToolChoice,
 		PreviousResponseID: previousResponseIDFromBody(row.Endpoint, row.Body),
+		ParallelToolCalls:  parallelToolCallsFromBody(row.Body),
 	}
 	enc := openai.NewStream(req.Endpoint, meta, req.IncludeUsage)
 	delay := time.Duration(s.settings().ChunkDelayMS) * time.Millisecond

@@ -361,7 +361,7 @@ type ModelEntry struct {
 	InputModalities []string           `json:"input_modalities,omitempty"`
 	Architecture    *ModelArchitecture `json:"architecture,omitempty"`
 	Capabilities    *ModelCapabilities `json:"capabilities,omitempty"`
-	SupportsVision  bool               `json:"supports_vision,omitempty"`
+	SupportsVision  bool               `json:"supports_vision"`
 	Source          string             `json:"-"`
 }
 
@@ -388,9 +388,52 @@ func defaultModelEntry(id string, created int64, ownedBy, source string) ModelEn
 	}
 }
 
+func ensureModality(list []string, mod string, present bool) []string {
+	var out []string
+	found := false
+	for _, m := range list {
+		if m == mod {
+			if present {
+				out = append(out, m)
+				found = true
+			}
+			continue
+		}
+		out = append(out, m)
+	}
+	if present && !found {
+		out = append(out, mod)
+	}
+	return out
+}
+
+func applyModelOverrides(e *ModelEntry, vision, toolUse *bool, maxModelLen int) {
+	if maxModelLen > 0 {
+		e.MaxModelLen = maxModelLen
+		e.ContextLength = maxModelLen
+	}
+	if vision != nil {
+		e.SupportsVision = *vision
+		if e.Capabilities == nil {
+			e.Capabilities = &ModelCapabilities{Streaming: true, ToolUse: true}
+		}
+		e.Capabilities.Vision = *vision
+		e.InputModalities = ensureModality(e.InputModalities, "image", *vision)
+		if e.Architecture != nil {
+			e.Architecture.InputModalities = ensureModality(e.Architecture.InputModalities, "image", *vision)
+		}
+	}
+	if toolUse != nil {
+		if e.Capabilities == nil {
+			e.Capabilities = &ModelCapabilities{Streaming: true, Vision: e.SupportsVision}
+		}
+		e.Capabilities.ToolUse = *toolUse
+	}
+}
+
 // Catalog merges the configured models with the ones added or described in
 // the operator UI. The config file sets the ids; the store can add ids and
-// a description or pricing.
+// override description, pricing, or capability metadata.
 func (s *Server) Catalog() []ModelEntry {
 	s.mu.RLock()
 	base := s.models
@@ -399,7 +442,9 @@ func (s *Server) Catalog() []ModelEntry {
 	index := map[string]int{}
 	for _, m := range base {
 		index[m.ID] = len(out)
-		out = append(out, defaultModelEntry(m.ID, m.Created, m.OwnedBy, "config"))
+		entry := defaultModelEntry(m.ID, m.Created, m.OwnedBy, "config")
+		applyModelOverrides(&entry, m.Vision, m.ToolUse, m.MaxModelLen)
+		out = append(out, entry)
 	}
 	metas, _ := s.store.ListModelMeta()
 	for _, meta := range metas {
@@ -415,6 +460,7 @@ func (s *Server) Catalog() []ModelEntry {
 				out[i].Pricing = p
 			}
 		}
+		applyModelOverrides(&out[i], meta.Vision, meta.ToolUse, meta.MaxModelLen)
 	}
 	return out
 }

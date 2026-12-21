@@ -48,8 +48,10 @@ func (m *Model) resize() {
 	m.tplNameInput.Width = max(16, modalInputW-6)
 	m.tplBodyInput.SetWidth(max(24, min(70, m.width-14)))
 	m.tplBodyInput.SetHeight(max(4, min(10, m.height-14)))
-	m.modelIDInput.Width = max(16, modalInputW-6)
-	m.modelDescInput.Width = max(16, modalInputW-6)
+	m.modelIDInput.Width = max(16, modalInputW-10)
+	m.modelDescInput.Width = max(16, modalInputW-10)
+	m.modelPriceInput.Width = max(16, modalInputW-10)
+	m.modelCtxInput.Width = max(12, modalInputW-10)
 	m.apiKeyInput.Width = max(16, min(64, m.width-12)-6)
 	m.timeoutInput.Width = max(12, min(48, m.width-26))
 	m.syncErrorModalWidths()
@@ -935,8 +937,26 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 	start, end := visibleWindow(len(m.models), m.settingsIdx, maxModelRows)
 	for i := start; i < end; i++ {
 		mod := m.models[i]
+		var tags []string
+		if mod.SupportsVision || (mod.Capabilities != nil && mod.Capabilities.Vision) {
+			tags = append(tags, "[vision]")
+		}
+		if mod.Capabilities == nil || mod.Capabilities.ToolUse {
+			tags = append(tags, "[tools]")
+		}
+		if mod.MaxModelLen > 0 {
+			tags = append(tags, "["+formatContextLen(mod.MaxModelLen)+"]")
+		}
+		capStr := strings.Join(tags, " ")
 		descOneLine := strings.Join(strings.Fields(mod.Description), " ")
-		line := truncate(fmt.Sprintf("%-24s  %-10s  %s", truncate(mod.ID, 24), mod.OwnedBy, truncate(descOneLine, max(10, innerW-40))), innerW)
+		meta := capStr
+		if descOneLine != "" {
+			if meta != "" {
+				meta += "  "
+			}
+			meta += descOneLine
+		}
+		line := truncate(fmt.Sprintf("%-22s  %-8s  %s", truncate(mod.ID, 22), truncate(mod.OwnedBy, 8), meta), innerW)
 		var row string
 		if i == m.settingsIdx {
 			row = m.theme.itemSelected.Width(innerW).Render(line)
@@ -946,6 +966,13 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 		lines = append(lines, m.mark(fmt.Sprintf("model:%d", i), row))
 	}
 	return m.theme.paneFocused.Width(w).Height(paneH).Render(strings.Join(lines, "\n"))
+}
+
+func formatContextLen(n int) string {
+	if n >= 1000 && n%1000 == 0 {
+		return fmt.Sprintf("%dk", n/1000)
+	}
+	return fmt.Sprintf("%d", n)
 }
 
 func (m *Model) renderHelpModal() string {
@@ -1008,19 +1035,36 @@ func (m *Model) renderTemplateEditorModal() string {
 	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }
 
+func (m *Model) renderToggleRow(label string, val, focused bool) string {
+	box := "[ ]"
+	if val {
+		box = "[x]"
+	}
+	text := fmt.Sprintf("%-9s%s", label+":", box)
+	if focused {
+		return m.theme.itemSelected.Render(text)
+	}
+	return m.theme.itemNormal.Render(text)
+}
+
 func (m *Model) renderModelEditorModal() string {
 	modalW := min(72, max(44, m.width-8))
 	title := "Edit Model"
 	if m.modelAdding {
 		title = "Add Model"
 	}
+	innerW := max(20, modalW-6)
 	lines := []string{
 		m.theme.sectionTitle.Render(title),
 		"",
 		m.mark("modedit:id", m.modelIDInput.View()),
 		m.mark("modedit:desc", m.modelDescInput.View()),
+		m.mark("modedit:price", m.modelPriceInput.View()),
+		m.mark("modedit:ctx", m.modelCtxInput.View()),
+		m.mark("modedit:vision", m.renderToggleRow("Vision", m.modelVision, m.modelFieldIdx == 4)),
+		m.mark("modedit:tools", m.renderToggleRow("Tools", m.modelToolUse, m.modelFieldIdx == 5)),
 		"",
-		m.theme.muted.Render("Tab switch field · Enter/Ctrl+S save · Esc cancel"),
+		m.theme.muted.Render(truncate("Tab field · Space toggle · Enter/Ctrl+S save · Esc cancel", innerW)),
 	}
 	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }

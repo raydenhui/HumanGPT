@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -202,5 +203,42 @@ func TestModelsAndSettings(t *testing.T) {
 	_ = s.SetSetting("k", "v2")
 	if s.GetSetting("k", "def") != "v2" {
 		t.Fatal("setting")
+	}
+}
+
+func TestLegacyModelsTableMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE models (id TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', pricing TEXT NOT NULL DEFAULT '')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO models (id, description, pricing) VALUES ('old-m', 'legacy', '')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open legacy db failed: %v", err)
+	}
+	defer s.Close()
+
+	ms, err := s.ListModelMeta()
+	if err != nil || len(ms) != 1 || ms[0].ID != "old-m" || ms[0].Vision != nil || ms[0].ToolUse != nil || ms[0].MaxModelLen != 0 {
+		t.Fatalf("unexpected migrated row: err=%v ms=%+v", err, ms)
+	}
+
+	vis, tools := false, true
+	if err := s.SaveModelMeta(ModelMeta{ID: "old-m", Description: "upgraded", Vision: &vis, ToolUse: &tools, MaxModelLen: 64000}); err != nil {
+		t.Fatal(err)
+	}
+	ms, err = s.ListModelMeta()
+	if err != nil || len(ms) != 1 || ms[0].Vision == nil || *ms[0].Vision != false || ms[0].ToolUse == nil || *ms[0].ToolUse != true || ms[0].MaxModelLen != 64000 {
+		t.Fatalf("unexpected round-trip row: err=%v ms=%+v", err, ms)
 	}
 }

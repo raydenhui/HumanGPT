@@ -64,14 +64,25 @@ type Settings struct {
 	RulesPaused     bool   `json:"rules_paused"`
 }
 
+// ModelCapabilities advertises optional model capabilities.
+type ModelCapabilities struct {
+	Vision    bool `json:"vision"`
+	ToolUse   bool `json:"tool_use"`
+	Streaming bool `json:"streaming"`
+}
+
 // ModelEntry is one entry from the model catalog.
 type ModelEntry struct {
-	ID          string          `json:"id"`
-	Object      string          `json:"object"`
-	Created     int64           `json:"created"`
-	OwnedBy     string          `json:"owned_by"`
-	Description string          `json:"description,omitempty"`
-	Pricing     json.RawMessage `json:"pricing,omitempty"`
+	ID             string             `json:"id"`
+	Object         string             `json:"object"`
+	Created        int64              `json:"created"`
+	OwnedBy        string             `json:"owned_by"`
+	Description    string             `json:"description,omitempty"`
+	Pricing        json.RawMessage    `json:"pricing,omitempty"`
+	MaxModelLen    int                `json:"max_model_len,omitempty"`
+	ContextLength  int                `json:"context_length,omitempty"`
+	Capabilities   *ModelCapabilities `json:"capabilities,omitempty"`
+	SupportsVision bool               `json:"supports_vision"`
 }
 
 // RequestItem is one entry in GET /api/requests.
@@ -388,13 +399,23 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelEntry, error) {
 	return out.Models, nil
 }
 
+// ModelSaveInput is the body of PUT /api/models/{id...}.
+type ModelSaveInput struct {
+	Description string          `json:"description"`
+	Pricing     json.RawMessage `json:"pricing,omitempty"`
+	Vision      *bool           `json:"vision,omitempty"`
+	ToolUse     *bool           `json:"tool_use,omitempty"`
+	MaxModelLen int             `json:"max_model_len,omitempty"`
+}
+
+// SaveModelWithOptions creates or updates a model's metadata and capabilities.
+func (c *Client) SaveModelWithOptions(ctx context.Context, id string, in ModelSaveInput) error {
+	return c.doJSON(ctx, http.MethodPut, "/api/models/"+escapeModelID(id), in, nil)
+}
+
 // SaveModel creates or updates a model's metadata.
 func (c *Client) SaveModel(ctx context.Context, id, description string, pricing json.RawMessage) error {
-	in := struct {
-		Description string          `json:"description"`
-		Pricing     json.RawMessage `json:"pricing,omitempty"`
-	}{Description: description, Pricing: pricing}
-	return c.doJSON(ctx, http.MethodPut, "/api/models/"+escapeModelID(id), in, nil)
+	return c.SaveModelWithOptions(ctx, id, ModelSaveInput{Description: description, Pricing: pricing})
 }
 
 // DeleteModel deletes a stored model entry.

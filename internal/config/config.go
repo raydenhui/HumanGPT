@@ -191,9 +191,12 @@ func (c *Config) Loopback() bool {
 
 // Model is one entry served by /v1/models.
 type Model struct {
-	ID      string `json:"id"`
-	Created int64  `json:"created"`
-	OwnedBy string `json:"owned_by"`
+	ID          string `json:"id"`
+	Created     int64  `json:"created"`
+	OwnedBy     string `json:"owned_by"`
+	Vision      *bool  `json:"vision,omitempty"`
+	ToolUse     *bool  `json:"tool_use,omitempty"`
+	MaxModelLen int    `json:"max_model_len,omitempty"`
 }
 
 // DefaultModels is the model list when MODELS_CONFIG is not set.

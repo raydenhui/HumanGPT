@@ -295,6 +295,7 @@ func (s *Server) apiAnswer(w http.ResponseWriter, r *http.Request) {
 		RequestID: row.ID, Model: row.Model, PromptTokens: sum.PromptTokens,
 		Created: int64(row.CreatedAt), ToolChoice: sum.ToolChoice,
 		PreviousResponseID: previousResponseIDFromBody(row.Endpoint, row.Body),
+		ParallelToolCalls:  parallelToolCallsFromBody(row.Body),
 	}
 	envelope := s.buildEnvelope(row.Endpoint, meta, answer)
 	operator := strings.TrimSpace(in.Operator)
@@ -568,9 +569,16 @@ func (s *Server) apiSaveModel(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Description string          `json:"description"`
 		Pricing     json.RawMessage `json:"pricing"`
+		Vision      *bool           `json:"vision"`
+		ToolUse     *bool           `json:"tool_use"`
+		MaxModelLen int             `json:"max_model_len"`
 	}
 	if e := decode(r, &in); e != nil {
 		writeError(w, e)
+		return
+	}
+	if in.MaxModelLen < 0 {
+		badRequest(w, "max_model_len must be >= 0")
 		return
 	}
 	pricing := strings.TrimSpace(string(in.Pricing))
@@ -581,7 +589,14 @@ func (s *Server) apiSaveModel(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "pricing must be JSON")
 		return
 	}
-	if err := s.store.SaveModelMeta(store.ModelMeta{ID: r.PathValue("id"), Description: in.Description, Pricing: pricing}); err != nil {
+	if err := s.store.SaveModelMeta(store.ModelMeta{
+		ID:          r.PathValue("id"),
+		Description: in.Description,
+		Pricing:     pricing,
+		Vision:      in.Vision,
+		ToolUse:     in.ToolUse,
+		MaxModelLen: in.MaxModelLen,
+	}); err != nil {
 		badRequest(w, "%s", err.Error())
 		return
 	}

@@ -150,17 +150,21 @@ type Model struct {
 	tplBodyInput textarea.Model
 	tplFocusBody bool
 
-	settings       client.Settings
-	models         []client.ModelEntry
-	settingsIdx    int
-	modelAdding    bool
-	modelIDInput   textinput.Model
-	modelDescInput textinput.Model
-	modelFocusDesc bool
-	apiKeyInput    textinput.Model
-	showAPIKey     bool
-	timeoutInput   textinput.Model
-	imageViewerIdx int
+	settings        client.Settings
+	models          []client.ModelEntry
+	settingsIdx     int
+	modelAdding     bool
+	modelIDInput    textinput.Model
+	modelDescInput  textinput.Model
+	modelPriceInput textinput.Model
+	modelCtxInput   textinput.Model
+	modelVision     bool
+	modelToolUse    bool
+	modelFieldIdx   int
+	apiKeyInput     textinput.Model
+	showAPIKey      bool
+	timeoutInput    textinput.Model
+	imageViewerIdx  int
 
 	toast         string
 	toastIsErr    bool
@@ -216,11 +220,19 @@ func New(opts Options) *Model {
 
 	modelID := textinput.New()
 	modelID.Placeholder = "Model ID (e.g. team/gpt-4o)"
-	modelID.Prompt = "ID:   "
+	modelID.Prompt = "ID:      "
 
 	modelDesc := textinput.New()
 	modelDesc.Placeholder = "Description"
-	modelDesc.Prompt = "Desc: "
+	modelDesc.Prompt = "Desc:    "
+
+	modelPrice := textinput.New()
+	modelPrice.Placeholder = `Optional JSON (e.g. {"prompt":"0"})`
+	modelPrice.Prompt = "Pricing: "
+
+	modelCtx := textinput.New()
+	modelCtx.Placeholder = "Max tokens (e.g. 128000)"
+	modelCtx.Prompt = "Context: "
 
 	apiKeyIn := textinput.New()
 	apiKeyIn.Placeholder = "Empty = accept any key (Ctrl+G to generate)"
@@ -264,6 +276,10 @@ func New(opts Options) *Model {
 		tplBodyInput:    tplBody,
 		modelIDInput:    modelID,
 		modelDescInput:  modelDesc,
+		modelPriceInput: modelPrice,
+		modelCtxInput:   modelCtx,
+		modelVision:     true,
+		modelToolUse:    true,
 		apiKeyInput:     apiKeyIn,
 		timeoutInput:    timeoutIn,
 		zones:           newZoneManager(),

@@ -66,9 +66,12 @@ CREATE TABLE IF NOT EXISTS templates (
 	updated_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS models (
-	id          TEXT PRIMARY KEY,
-	description TEXT NOT NULL DEFAULT '',
-	pricing     TEXT NOT NULL DEFAULT ''
+	id            TEXT PRIMARY KEY,
+	description   TEXT NOT NULL DEFAULT '',
+	pricing       TEXT NOT NULL DEFAULT '',
+	vision        INTEGER,
+	tool_use      INTEGER,
+	max_model_len INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS settings (
 	key   TEXT PRIMARY KEY,
@@ -100,6 +103,17 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema in %s: %w", path, err)
+	}
+	migrations := []string{
+		`ALTER TABLE models ADD COLUMN vision INTEGER`,
+		`ALTER TABLE models ADD COLUMN tool_use INTEGER`,
+		`ALTER TABLE models ADD COLUMN max_model_len INTEGER NOT NULL DEFAULT 0`,
+	}
+	for _, stmt := range migrations {
+		if _, err := db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("migrate schema in %s: %w", path, err)
+		}
 	}
 	return &Store{db: db}, nil
 }
@@ -424,11 +438,32 @@ type ModelMeta struct {
 	ID          string `json:"id"`
 	Description string `json:"description"`
 	Pricing     string `json:"pricing"`
+	Vision      *bool  `json:"vision,omitempty"`
+	ToolUse     *bool  `json:"tool_use,omitempty"`
+	MaxModelLen int    `json:"max_model_len,omitempty"`
+}
+
+func boolToNullInt(b *bool) sql.NullInt64 {
+	if b == nil {
+		return sql.NullInt64{}
+	}
+	if *b {
+		return sql.NullInt64{Int64: 1, Valid: true}
+	}
+	return sql.NullInt64{Int64: 0, Valid: true}
+}
+
+func nullIntToBool(n sql.NullInt64) *bool {
+	if !n.Valid {
+		return nil
+	}
+	v := n.Int64 != 0
+	return &v
 }
 
 // ListModelMeta returns every stored model entry.
 func (s *Store) ListModelMeta() ([]ModelMeta, error) {
-	rows, err := s.db.Query(`SELECT id, description, pricing FROM models ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, description, pricing, vision, tool_use, max_model_len FROM models ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -436,9 +471,12 @@ func (s *Store) ListModelMeta() ([]ModelMeta, error) {
 	var out []ModelMeta
 	for rows.Next() {
 		var m ModelMeta
-		if err := rows.Scan(&m.ID, &m.Description, &m.Pricing); err != nil {
+		var vision, toolUse sql.NullInt64
+		if err := rows.Scan(&m.ID, &m.Description, &m.Pricing, &vision, &toolUse, &m.MaxModelLen); err != nil {
 			return nil, err
 		}
+		m.Vision = nullIntToBool(vision)
+		m.ToolUse = nullIntToBool(toolUse)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -449,9 +487,18 @@ func (s *Store) SaveModelMeta(m ModelMeta) error {
 	if strings.TrimSpace(m.ID) == "" {
 		return errors.New("model id is required")
 	}
-	_, err := s.db.Exec(`INSERT INTO models (id, description, pricing) VALUES (?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET description = excluded.description, pricing = excluded.pricing`,
-		m.ID, m.Description, m.Pricing)
+	if m.MaxModelLen < 0 {
+		m.MaxModelLen = 0
+	}
+	_, err := s.db.Exec(`INSERT INTO models (id, description, pricing, vision, tool_use, max_model_len)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			description = excluded.description,
+			pricing = excluded.pricing,
+			vision = excluded.vision,
+			tool_use = excluded.tool_use,
+			max_model_len = excluded.max_model_len`,
+		m.ID, m.Description, m.Pricing, boolToNullInt(m.Vision), boolToNullInt(m.ToolUse), m.MaxModelLen)
 	return err
 }
 

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -140,11 +141,14 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "n":
 		m.modal = modalModelEditor
 		m.modelAdding = true
-		m.modelFocusDesc = false
+		m.modelFieldIdx = 0
 		m.modelIDInput.SetValue("")
 		m.modelDescInput.SetValue("")
-		m.modelIDInput.Focus()
-		m.modelDescInput.Blur()
+		m.modelPriceInput.SetValue("")
+		m.modelCtxInput.SetValue("128000")
+		m.modelVision = true
+		m.modelToolUse = true
+		m.focusModelEditorField()
 		return m, textinput.Blink
 	case "e":
 		if len(m.models) == 0 {
@@ -153,11 +157,22 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		entry := m.models[m.settingsIdx]
 		m.modal = modalModelEditor
 		m.modelAdding = false
-		m.modelFocusDesc = true
+		m.modelFieldIdx = 1
 		m.modelIDInput.SetValue(entry.ID)
 		m.modelDescInput.SetValue(entry.Description)
-		m.modelIDInput.Blur()
-		m.modelDescInput.Focus()
+		price := strings.TrimSpace(string(entry.Pricing))
+		if price == "null" {
+			price = ""
+		}
+		m.modelPriceInput.SetValue(price)
+		ctxLen := entry.MaxModelLen
+		if ctxLen <= 0 {
+			ctxLen = 128000
+		}
+		m.modelCtxInput.SetValue(strconv.Itoa(ctxLen))
+		m.modelVision = entry.SupportsVision || (entry.Capabilities != nil && entry.Capabilities.Vision)
+		m.modelToolUse = entry.Capabilities == nil || entry.Capabilities.ToolUse
+		m.focusModelEditorField()
 		return m, textinput.Blink
 	case "d":
 		if len(m.models) == 0 {
@@ -182,28 +197,59 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) focusModelEditorField() {
+	m.modelIDInput.Blur()
+	m.modelDescInput.Blur()
+	m.modelPriceInput.Blur()
+	m.modelCtxInput.Blur()
+	switch m.modelFieldIdx {
+	case 0:
+		m.modelIDInput.Focus()
+	case 1:
+		m.modelDescInput.Focus()
+	case 2:
+		m.modelPriceInput.Focus()
+	case 3:
+		m.modelCtxInput.Focus()
+	}
+}
+
+func (m *Model) cycleModelEditorField(dir int) tea.Cmd {
+	minIdx := 1
+	if m.modelAdding {
+		minIdx = 0
+	}
+	span := 6 - minIdx
+	m.modelFieldIdx = minIdx + ((m.modelFieldIdx-minIdx+dir)%span+span)%span
+	m.focusModelEditorField()
+	if m.modelFieldIdx <= 3 {
+		return textarea.Blink
+	}
+	return nil
+}
+
 func (m *Model) handleModelEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyEsc:
 		m.closeModal(modalModelEditor)
 		return m, nil
 	case tea.KeyTab:
-		if m.modelAdding {
-			m.modelFocusDesc = !m.modelFocusDesc
-			if m.modelFocusDesc {
-				m.modelIDInput.Blur()
-				m.modelDescInput.Focus()
-				return m, textarea.Blink
-			}
-			m.modelDescInput.Blur()
-			m.modelIDInput.Focus()
-			return m, textinput.Blink
+		return m, m.cycleModelEditorField(1)
+	case tea.KeyShiftTab:
+		return m, m.cycleModelEditorField(-1)
+	case tea.KeySpace, tea.KeyLeft, tea.KeyRight:
+		if m.modelFieldIdx == 4 {
+			m.modelVision = !m.modelVision
+			return m, nil
+		}
+		if m.modelFieldIdx == 5 {
+			m.modelToolUse = !m.modelToolUse
+			return m, nil
 		}
 	case tea.KeyCtrlS, tea.KeyEnter:
-		if msg.Type == tea.KeyEnter && m.modelAdding && !m.modelFocusDesc {
-			m.modelFocusDesc = true
-			m.modelIDInput.Blur()
-			m.modelDescInput.Focus()
+		if msg.Type == tea.KeyEnter && m.modelAdding && m.modelFieldIdx == 0 {
+			m.modelFieldIdx = 1
+			m.focusModelEditorField()
 			return m, textinput.Blink
 		}
 		id := strings.TrimSpace(m.modelIDInput.Value())
@@ -211,18 +257,50 @@ func (m *Model) handleModelEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if id == "" {
 			return m, m.setToast("Model ID is required", true)
 		}
+		priceRaw := strings.TrimSpace(m.modelPriceInput.Value())
+		var pricing []byte
+		if priceRaw != "" {
+			if !json.Valid([]byte(priceRaw)) {
+				return m, m.setToast("Pricing must be valid JSON", true)
+			}
+			pricing = []byte(priceRaw)
+		}
+		ctxRaw := strings.TrimSpace(m.modelCtxInput.Value())
+		ctxLen := 0
+		if ctxRaw != "" {
+			n, err := strconv.Atoi(ctxRaw)
+			if err != nil || n < 0 {
+				return m, m.setToast("Max context must be a non-negative integer", true)
+			}
+			ctxLen = n
+		}
+		vision := m.modelVision
+		toolUse := m.modelToolUse
 		c, base := m.client, m.ctx
 		return m, func() tea.Msg {
 			ctx, cancel := opContext(base)
 			defer cancel()
-			return modelSavedMsg{err: c.SaveModel(ctx, id, desc, nil)}
+			return modelSavedMsg{err: c.SaveModelWithOptions(ctx, id, client.ModelSaveInput{
+				Description: desc,
+				Pricing:     pricing,
+				Vision:      &vision,
+				ToolUse:     &toolUse,
+				MaxModelLen: ctxLen,
+			})}
 		}
 	}
 	var cmd tea.Cmd
-	if m.modelFocusDesc || !m.modelAdding {
+	switch m.modelFieldIdx {
+	case 0:
+		if m.modelAdding {
+			m.modelIDInput, cmd = m.modelIDInput.Update(msg)
+		}
+	case 1:
 		m.modelDescInput, cmd = m.modelDescInput.Update(msg)
-	} else {
-		m.modelIDInput, cmd = m.modelIDInput.Update(msg)
+	case 2:
+		m.modelPriceInput, cmd = m.modelPriceInput.Update(msg)
+	case 3:
+		m.modelCtxInput, cmd = m.modelCtxInput.Update(msg)
 	}
 	return m, cmd
 }

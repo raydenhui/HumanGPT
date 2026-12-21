@@ -34,6 +34,7 @@ type Meta struct {
 	Created            int64
 	ToolChoice         any
 	PreviousResponseID string
+	ParallelToolCalls  *bool
 }
 
 // RandomHex returns n random bytes as hex.
@@ -317,9 +318,13 @@ func BuildResponse(meta Meta, a Answer) *Response {
 	if toolChoice == nil {
 		toolChoice = "auto"
 	}
+	parallel := true
+	if meta.ParallelToolCalls != nil {
+		parallel = *meta.ParallelToolCalls
+	}
 	r := &Response{
 		ID: ResponseID(meta.RequestID), Object: "response", CreatedAt: meta.Created,
-		Status: "completed", Model: meta.Model, Output: output, ParallelToolCalls: true,
+		Status: "completed", Model: meta.Model, Output: output, ParallelToolCalls: parallel,
 		ToolChoice: toolChoice, Tools: []any{}, Metadata: map[string]any{},
 		Usage: &ResponseUsage{
 			InputTokens: prompt, InputTokensDetails: map[string]int{"cached_tokens": 0},
