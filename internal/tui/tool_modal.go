@@ -39,9 +39,11 @@ type toolModal struct {
 }
 
 type editorFinishedMsg struct {
-	path     string
-	fromForm bool
-	err      error
+	target    string
+	requestID string
+	path      string
+	fromForm  bool
+	err       error
 }
 
 func (m *Model) openToolModal() tea.Cmd {
@@ -702,7 +704,7 @@ func (m *Model) openExternalEditor() tea.Cmd {
 	fromForm := !m.toolModal.rawMode
 	cmd := exec.Command(bin, append(editorArgs, path)...)
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
-		return editorFinishedMsg{path: path, fromForm: fromForm, err: err}
+		return editorFinishedMsg{target: "tool", path: path, fromForm: fromForm, err: err}
 	})
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -107,6 +109,8 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.expandTools = !m.expandTools
 		m.clearSelection()
 		m.refreshViewport()
+	case "z":
+		m.toggleComposerExpanded()
 	case "y":
 		return m, m.copyDetailCmd()
 	case "v":
@@ -251,6 +255,39 @@ func (m *Model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m *Model) toggleComposerExpanded() {
+	m.composerExpanded = !m.composerExpanded
+	m.resize()
+}
+
+func (m *Model) openComposerExternalEditor() tea.Cmd {
+	sel := m.selectedItem()
+	if sel == nil {
+		return nil
+	}
+	bin, editorArgs, err := resolveEditor(editorGOOS, os.Getenv, editorLookPath)
+	if err != nil {
+		return m.setToast(err.Error(), true)
+	}
+	tmp, err := os.CreateTemp("", "humangpt-reply-*.txt")
+	if err != nil {
+		return m.setToast(err.Error(), true)
+	}
+	path := tmp.Name()
+	if _, err := tmp.WriteString(m.composer.Value()); err != nil {
+		tmp.Close()
+		_ = os.Remove(path)
+		return m.setToast(err.Error(), true)
+	}
+	tmp.Close()
+
+	reqID := sel.ID
+	cmd := exec.Command(bin, append(editorArgs, path)...)
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		return editorFinishedMsg{target: "composer", requestID: reqID, path: path, err: err}
+	})
+}
+
 func (m *Model) handleComposerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.Type == tea.KeyEsc {
 		if sel := m.selectedItem(); sel != nil {
@@ -273,6 +310,13 @@ func (m *Model) handleComposerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Type == tea.KeyCtrlG {
 		return m, m.generateResponseSkeleton()
+	}
+	if msg.Type == tea.KeyCtrlE {
+		return m, m.openComposerExternalEditor()
+	}
+	if msg.Alt && msg.String() == "alt+z" {
+		m.toggleComposerExpanded()
+		return m, nil
 	}
 
 	var cmd tea.Cmd

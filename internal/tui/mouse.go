@@ -629,6 +629,9 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 		if m.modal == modalTool && m.toolModal.step == toolStepForm {
 			return m, m.openExternalEditor()
 		}
+		if m.composing {
+			return m, m.openComposerExternalEditor()
+		}
 	case "add":
 		if m.modal == modalTool && m.toolModal.step == toolStepForm {
 			return m.handleToolFormKey(tea.KeyMsg{Type: tea.KeyCtrlA})

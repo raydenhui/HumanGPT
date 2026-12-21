@@ -52,16 +52,21 @@ type ageTickMsg struct{}
 
 // Options configures the operator TUI.
 type Options struct {
-	Client      *client.Client
-	ServerLabel string
-	DisableSSE  bool // skips the background SSE stream (used by deterministic tests)
+	Client       *client.Client
+	ServerLabel  string
+	DisableSSE   bool // skips the background SSE stream (used by deterministic tests)
+	DisableMouse bool // disables terminal mouse cell motion capture
 }
 
 // Run launches the interactive Bubble Tea program and blocks until it exits.
 func Run(ctx context.Context, opts Options) error {
 	m := New(opts)
 	m.ctx = ctx
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
+	progOpts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithContext(ctx)}
+	if !opts.DisableMouse {
+		progOpts = append(progOpts, tea.WithMouseCellMotion())
+	}
+	p := tea.NewProgram(m, progOpts...)
 	_, err := p.Run()
 	return err
 }
@@ -114,17 +119,18 @@ type Model struct {
 	lastMsgLine  int
 	viewport     viewport.Model
 
-	composer      textarea.Model
-	composing     bool
-	drafts        map[string]string
-	locked        map[string]string
-	modeOverrides map[string]string
-	charBufs      map[string]*CharBuffer
-	charSeq       map[string]int
-	nowFunc       func() time.Time
-	stagedCalls   map[string][]openai.ToolCall
-	toolModal     toolModal
-	errorModal    errorModal
+	composer         textarea.Model
+	composing        bool
+	composerExpanded bool
+	drafts           map[string]string
+	locked           map[string]string
+	modeOverrides    map[string]string
+	charBufs         map[string]*CharBuffer
+	charSeq          map[string]int
+	nowFunc          func() time.Time
+	stagedCalls      map[string][]openai.ToolCall
+	toolModal        toolModal
+	errorModal       errorModal
 
 	deltaQueue    []deltaWork
 	deltaInFlight bool
@@ -611,6 +617,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if readErr != nil {
 			return m, m.setToast(readErr.Error(), true)
+		}
+		if msg.target == "composer" {
+			content := strings.TrimSuffix(string(raw), "\n")
+			if msg.requestID != "" {
+				m.drafts[msg.requestID] = content
+				if sel := m.selectedItem(); sel != nil && sel.ID == msg.requestID {
+					m.composing = true
+					m.composer.SetValue(content)
+					m.composer.Focus()
+					m.composer.CursorEnd()
+				}
+			} else {
+				m.composing = true
+				m.composer.SetValue(content)
+				m.composer.Focus()
+				m.composer.CursorEnd()
+			}
+			return m, m.setToast("Loaded reply from editor", false)
 		}
 		trimmed := strings.TrimSpace(string(raw))
 		if msg.fromForm && m.applyJSONToToolForm(trimmed) {

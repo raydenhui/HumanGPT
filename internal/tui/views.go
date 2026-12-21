@@ -16,18 +16,32 @@ import (
 	"github.com/raydenhui/HumanGPT/internal/store"
 )
 
+func (m *Model) composerHeight(paneH, extra int) int {
+	if m.composerExpanded {
+		compH := max(8, paneH/2)
+		maxAllowed := max(4, paneH-6-extra)
+		if compH > maxAllowed {
+			compH = maxAllowed
+		}
+		if compH < 2 {
+			return 2
+		}
+		return compH
+	}
+	if paneH < 14 {
+		return 2
+	}
+	return 4
+}
+
 func (m *Model) resize() {
 	bodyH := max(6, m.height-4)
 	listW, detailW := m.paneWidths()
 	m.filterInput.Width = max(8, listW-10)
 	innerW := max(20, detailW-4)
 	paneH := m.detailPaneHeight(bodyH)
-	compH := 4
-	if paneH < 14 {
-		compH = 2
-	}
 	m.composer.SetWidth(innerW)
-	m.composer.SetHeight(compH)
+	m.composer.SetHeight(m.composerHeight(paneH, 0))
 	modalInputW := max(24, min(68, m.width-16))
 	m.tplNameInput.Width = max(16, modalInputW-6)
 	m.tplBodyInput.SetWidth(max(24, min(70, m.width-14)))
@@ -75,7 +89,8 @@ func (m *Model) refreshViewport() {
 		if len(m.stagedCalls[sel.ID]) > 0 {
 			extra++
 		}
-		compH := m.composer.Height()
+		compH := m.composerHeight(paneH, extra)
+		m.composer.SetHeight(compH)
 		// 2 border + 1 header + 1 replyLabel + compH + 1-line status bars
 		m.viewport.Height = max(2, paneH-4-compH-extra)
 	} else {
@@ -490,10 +505,14 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 				replyLabel += " · " + rf.Kind + " (Ctrl+G skeleton)"
 			}
 		}
+		expandHint := "z expand"
+		if m.composerExpanded {
+			expandHint = "z shrink"
+		}
 		if m.composing {
-			replyLabel = m.theme.sectionTitle.Render(truncate(replyLabel+" — typing", innerW))
+			replyLabel = m.theme.sectionTitle.Render(truncate(replyLabel+" — typing · Ctrl+E editor · Alt+z "+strings.TrimPrefix(expandHint, "z "), innerW))
 		} else {
-			replyLabel = m.theme.muted.Render(truncate(replyLabel+" — Enter to type", innerW))
+			replyLabel = m.theme.muted.Render(truncate(replyLabel+" — Enter to type · "+expandHint, innerW))
 		}
 		if m.detail != nil && m.detail.Request.ID == sel.ID && m.detail.Suggestion != nil {
 			sug := m.detail.Suggestion

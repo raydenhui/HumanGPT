@@ -152,8 +152,10 @@ func runTUI(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var f serverFlags
 	var operator string
+	var noMouse bool
 	f.bind(fs)
 	fs.StringVar(&operator, "operator", "", "operator name shown on claims and answers")
+	fs.BoolVar(&noMouse, "no-mouse", false, "disable TUI mouse capture (use terminal native selection)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -183,7 +185,7 @@ func runTUI(args []string, stderr io.Writer) int {
 	}
 
 	c := client.New("http://"+localAddr(addr), cfg.OperatorToken, operator)
-	tuiErr := tuiRunner(ctx, tui.Options{Client: c, ServerLabel: addr})
+	tuiErr := tuiRunner(ctx, tui.Options{Client: c, ServerLabel: addr, DisableMouse: noMouse})
 
 	cancelSrv()
 	if err := <-srvErr; err != nil && !errors.Is(err, context.Canceled) {
@@ -239,8 +241,10 @@ func attach(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var token, operator string
+	var noMouse bool
 	fs.StringVar(&token, "token", os.Getenv("OPERATOR_TOKEN"), "operator token when the server requires OPERATOR_TOKEN")
 	fs.StringVar(&operator, "operator", os.Getenv("HUMANGPT_OPERATOR"), "operator name shown on claims and answers")
+	fs.BoolVar(&noMouse, "no-mouse", false, "disable TUI mouse capture (use terminal native selection)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -265,7 +269,7 @@ func attach(args []string, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := tuiRunner(ctx, tui.Options{Client: c, ServerLabel: target}); err != nil && !errors.Is(err, context.Canceled) {
+	if err := tuiRunner(ctx, tui.Options{Client: c, ServerLabel: target, DisableMouse: noMouse}); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "humangpt:", err)
 		return 1
 	}

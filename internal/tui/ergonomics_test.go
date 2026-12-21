@@ -3,10 +3,13 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -206,5 +209,65 @@ func TestConfirmModalLiveClientAndTimeoutCountdown(t *testing.T) {
 	h.drive(cmd)
 	if len(h.m.pending) != 0 {
 		t.Fatalf("expected mouse click confirm:yes to discard, pending=%d", len(h.m.pending))
+	}
+}
+
+func TestComposerExternalEditorAndExpandableHeight(t *testing.T) {
+	h := newTUIHarness(t)
+	ch := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"edit me"}]}`)
+	defer func() {
+		if h.m.selectedItem() != nil {
+			_ = h.c.Discard(t.Context(), h.m.selectedItem().ID)
+			(<-ch).Body.Close()
+		}
+	}()
+	h.drive(h.m.Init())
+	id := h.m.pending[0].ID
+
+	// Expand composer via 'z' in Queue normal mode and check bounds at 80x24 and 120x34.
+	baseH := h.m.composer.Height()
+	for _, sz := range []struct{ w, h int }{{80, 24}, {120, 34}} {
+		_, _ = h.m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		if !h.m.composerExpanded {
+			h.sendKey(keyChar("z"))
+		}
+		if !h.m.composerExpanded || h.m.composer.Height() <= baseH {
+			t.Fatalf("expected expanded composer taller than %d at %dx%d, got %d", baseH, sz.w, sz.h, h.m.composer.Height())
+		}
+		if h.m.viewport.Height < 2 {
+			t.Fatalf("viewport squashed below 2 lines at %dx%d: %d", sz.w, sz.h, h.m.viewport.Height)
+		}
+		assertViewFits(t, fmt.Sprintf("expanded_composer_%dx%d", sz.w, sz.h), h.m.View(), sz.h)
+	}
+
+	// Alt+z while composing shrinks back.
+	h.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
+	h.sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}, Alt: true})
+	if h.m.composerExpanded {
+		t.Fatal("expected Alt+z while composing to shrink composer")
+	}
+
+	// Simulated editorFinishedMsg with target=composer loads edited reply text.
+	tmp := filepath.Join(t.TempDir(), "reply.txt")
+	if err := os.WriteFile(tmp, []byte("Line one from editor\nLine two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, cmd := h.m.Update(editorFinishedMsg{target: "composer", requestID: id, path: tmp})
+	h.drive(cmd)
+	want := "Line one from editor\nLine two"
+	if h.m.drafts[id] != want || h.m.composer.Value() != want {
+		t.Fatalf("draft=%q composer=%q, want %q", h.m.drafts[id], h.m.composer.Value(), want)
+	}
+
+	// Backwards compatibility: empty target still routes to tool modal rawInput.
+	h.m.toolModal.rawInput = textarea.New()
+	tmpTool := filepath.Join(t.TempDir(), "args.json")
+	if err := os.WriteFile(tmpTool, []byte(`{"x":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, cmd = h.m.Update(editorFinishedMsg{path: tmpTool, fromForm: false})
+	h.drive(cmd)
+	if !h.m.toolModal.rawMode || h.m.toolModal.rawInput.Value() != `{"x":1}` {
+		t.Fatalf("expected empty-target editorFinishedMsg to update tool modal, rawMode=%v val=%q", h.m.toolModal.rawMode, h.m.toolModal.rawInput.Value())
 	}
 }
