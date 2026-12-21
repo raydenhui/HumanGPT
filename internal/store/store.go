@@ -353,6 +353,18 @@ func (s *Store) GetResponse(id string) (*Response, error) {
 	return &r, nil
 }
 
+// DeleteResponse removes the stored response for a request.
+func (s *Store) DeleteResponse(requestID string) error {
+	res, err := s.db.Exec(`DELETE FROM responses WHERE request_id = ?`, requestID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------- templates
 
 // Template is a saved answer.

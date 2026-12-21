@@ -293,6 +293,7 @@ func (s *Server) apiAnswer(w http.ResponseWriter, r *http.Request) {
 	meta := openai.Meta{
 		RequestID: row.ID, Model: row.Model, PromptTokens: sum.PromptTokens,
 		Created: int64(row.CreatedAt), ToolChoice: sum.ToolChoice,
+		PreviousResponseID: previousResponseIDFromBody(row.Endpoint, row.Body),
 	}
 	envelope := s.buildEnvelope(row.Endpoint, meta, answer)
 	operator := strings.TrimSpace(in.Operator)

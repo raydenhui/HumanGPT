@@ -27,11 +27,12 @@ type Answer struct {
 
 // Meta is the request data an envelope needs.
 type Meta struct {
-	RequestID    string
-	Model        string
-	PromptTokens int
-	Created      int64
-	ToolChoice   any
+	RequestID          string
+	Model              string
+	PromptTokens       int
+	Created            int64
+	ToolChoice         any
+	PreviousResponseID string
 }
 
 // RandomHex returns n random bytes as hex.
@@ -58,6 +59,15 @@ func ChatID(requestID string) string { return "chatcmpl-" + idSuffix(requestID) 
 
 // ResponseID is the Responses API id for a request.
 func ResponseID(requestID string) string { return "resp_" + idSuffix(requestID) }
+
+// RequestIDFromResponseID maps a Responses API id (resp_...) back to its request id (req_...).
+func RequestIDFromResponseID(respID string) (string, bool) {
+	suffix, ok := strings.CutPrefix(respID, "resp_")
+	if !ok || suffix == "" {
+		return "", false
+	}
+	return "req_" + suffix, true
+}
 
 // MessageItemID is the id of the Responses message item for a request.
 func MessageItemID(requestID string) string { return "msg_" + idSuffix(requestID) }
@@ -196,20 +206,21 @@ func BuildChat(meta Meta, a Answer) *ChatCompletion {
 
 // Response is the non-streaming Responses API envelope.
 type Response struct {
-	ID                string         `json:"id"`
-	Object            string         `json:"object"`
-	CreatedAt         int64          `json:"created_at"`
-	Status            string         `json:"status"`
-	Model             string         `json:"model"`
-	Output            []any          `json:"output"`
-	ParallelToolCalls bool           `json:"parallel_tool_calls"`
-	ToolChoice        any            `json:"tool_choice"`
-	Tools             []any          `json:"tools"`
-	Usage             *ResponseUsage `json:"usage"`
-	Error             any            `json:"error"`
-	IncompleteDetails any            `json:"incomplete_details"`
-	Instructions      any            `json:"instructions"`
-	Metadata          map[string]any `json:"metadata"`
+	ID                 string         `json:"id"`
+	Object             string         `json:"object"`
+	CreatedAt          int64          `json:"created_at"`
+	Status             string         `json:"status"`
+	Model              string         `json:"model"`
+	Output             []any          `json:"output"`
+	ParallelToolCalls  bool           `json:"parallel_tool_calls"`
+	ToolChoice         any            `json:"tool_choice"`
+	Tools              []any          `json:"tools"`
+	Usage              *ResponseUsage `json:"usage"`
+	Error              any            `json:"error"`
+	IncompleteDetails  any            `json:"incomplete_details"`
+	Instructions       any            `json:"instructions"`
+	Metadata           map[string]any `json:"metadata"`
+	PreviousResponseID *string        `json:"previous_response_id,omitempty"`
 }
 
 // ResponseUsage is the Responses usage block.
@@ -288,6 +299,10 @@ func BuildResponse(meta Meta, a Answer) *Response {
 			OutputTokens: completion, OutputTokensDetails: map[string]int{"reasoning_tokens": 0},
 			TotalTokens: prompt + completion,
 		},
+	}
+	if meta.PreviousResponseID != "" {
+		prev := meta.PreviousResponseID
+		r.PreviousResponseID = &prev
 	}
 	switch a.FinishReason {
 	case FinishLength:

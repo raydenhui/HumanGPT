@@ -122,6 +122,8 @@ func (s *Server) Handler() http.Handler {
 	v1.HandleFunc("GET /v1/models/{id...}", s.getModel)
 	v1.HandleFunc("POST /v1/chat/completions", s.handleV1(openai.ParseChat))
 	v1.HandleFunc("POST /v1/responses", s.handleV1(openai.ParseResponses))
+	v1.HandleFunc("GET /v1/responses/{id}", s.getResponse)
+	v1.HandleFunc("DELETE /v1/responses/{id}", s.deleteResponse)
 	v1.HandleFunc("POST /v1/completions", s.handleV1(openai.ParseCompletions))
 	v1.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 	v1.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +204,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 				h.Add("Vary", "Origin")
 			}
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 				reqHeaders := r.Header.Get("Access-Control-Request-Headers")
 				if reqHeaders == "" {
 					reqHeaders = "Authorization, Content-Type"
