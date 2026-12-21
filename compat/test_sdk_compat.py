@@ -584,30 +584,27 @@ async def test_multiturn_rules_and_auto_json(binary, tmp_path):
 
     rules_path = tmp_path / "rules.yaml"
     rules_path.write_text(
-        "\n".join(
-            [
-                "rules:",
-                "  - name: first_greeting",
-                "    mode: auto",
-                "    once: true",
-                "    match:",
-                "      user_regex: '^hi$'",
-                "    reply:",
-                "      text: 'first only'",
-                "  - name: after_tool",
-                "    mode: auto",
-                "    match:",
-                "      last_role: tool",
-                "    reply:",
-                "      text: 'tool={{last_tool_result}}'",
-                "  - name: json_auto",
-                "    mode: auto",
-                "    match:",
-                "      user_regex: 'give json'",
-                "    reply:",
-                "      auto_json: true",
-            ]
-        ),
+        """rules:
+  - name: first_greeting
+    mode: auto
+    once: true
+    match:
+      user_regex: '^hi$'
+    reply:
+      text: 'first only'
+  - name: after_tool
+    mode: auto
+    match:
+      last_role: tool
+    reply:
+      text: 'tool={{last_tool_result}}'
+  - name: json_auto
+    mode: auto
+    match:
+      user_regex: 'give json'
+    reply:
+      auto_json: true
+""",
         encoding="utf-8",
     )
     srv = Server(binary, tmp_path, {"RULES_FILE": str(rules_path)})
