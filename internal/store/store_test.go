@@ -242,3 +242,36 @@ func TestLegacyModelsTableMigration(t *testing.T) {
 		t.Fatalf("unexpected round-trip row: err=%v ms=%+v", err, ms)
 	}
 }
+
+func TestListFiltersDeleteFinishedAndPrune(t *testing.T) {
+	s := open(t)
+	_ = s.CreateRequest(&Request{ID: "req_a", Endpoint: "/v1/chat/completions", Model: "m", Body: []byte(`{}`), Summary: []byte(`{}`), StreamMode: "once"})
+	_ = s.Complete("req_a", StateAnswered, "alice", &Response{Body: []byte(`{}`), Answer: []byte(`{}`), FinishReason: "stop"})
+	_ = s.CreateRequest(&Request{ID: "req_b", Endpoint: "/v1/responses", Model: "m", Body: []byte(`{}`), Summary: []byte(`{}`), StreamMode: "once"})
+	_ = s.Release("req_b", StateDiscarded)
+	_ = s.CreateRequest(&Request{ID: "req_p", Endpoint: "/v1/chat/completions", Model: "m", Body: []byte(`{}`), Summary: []byte(`{}`), StreamMode: "once"})
+
+	ansRows, err := s.ListRequests(ListFilter{Status: StateAnswered})
+	if err != nil || len(ansRows) != 1 || ansRows[0].ID != "req_a" {
+		t.Fatalf("status filter err=%v rows=%+v", err, ansRows)
+	}
+	respRows, err := s.ListRequests(ListFilter{Endpoint: "/v1/responses"})
+	if err != nil || len(respRows) != 1 || respRows[0].ID != "req_b" {
+		t.Fatalf("endpoint filter err=%v rows=%+v", err, respRows)
+	}
+	offRows, err := s.ListRequests(ListFilter{Limit: 1, Offset: 1})
+	if err != nil || len(offRows) != 1 || offRows[0].ID != "req_a" {
+		t.Fatalf("offset filter err=%v rows=%+v", err, offRows)
+	}
+
+	deleted, err := s.PruneRequests(0, true)
+	if err != nil || deleted != 2 {
+		t.Fatalf("prune err=%v deleted=%d", err, deleted)
+	}
+	if _, err := s.GetResponse("req_a"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("expected response deleted with finished request")
+	}
+	if _, err := s.GetRequest("req_p"); err != nil {
+		t.Fatalf("expected pending request preserved: %v", err)
+	}
+}

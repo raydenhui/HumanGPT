@@ -22,6 +22,8 @@ func (s *Server) operatorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/meta", s.apiMeta)
 	mux.HandleFunc("GET /api/events", s.apiEvents)
 	mux.HandleFunc("GET /api/requests", s.apiListRequests)
+	mux.HandleFunc("DELETE /api/requests", s.apiClearHistory)
+	mux.HandleFunc("POST /api/requests/discard-all", s.apiDiscardAll)
 	mux.HandleFunc("GET /api/requests/{id}", s.apiGetRequest)
 	mux.HandleFunc("POST /api/requests/{id}/claim", s.apiClaim)
 	mux.HandleFunc("POST /api/requests/{id}/delta", s.apiDelta)
@@ -129,7 +131,18 @@ func toItem(r *store.Request) RequestItem {
 func (s *Server) apiListRequests(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	f := store.ListFilter{Pending: q.Get("state") != "done", Limit: limit, Search: q.Get("q")}
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	f := store.ListFilter{
+		Pending:  q.Get("state") != "done",
+		Limit:    limit,
+		Offset:   offset,
+		Search:   q.Get("q"),
+		Status:   strings.TrimSpace(q.Get("status")),
+		Endpoint: strings.TrimSpace(q.Get("endpoint")),
+	}
 	rows, err := s.store.ListRequests(f)
 	if err != nil {
 		storeError(w, err)
@@ -144,6 +157,25 @@ func (s *Server) apiListRequests(w http.ResponseWriter, r *http.Request) {
 		items = append(items, it)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"requests": items})
+}
+
+func (s *Server) apiClearHistory(w http.ResponseWriter, _ *http.Request) {
+	deleted, err := s.store.DeleteFinishedRequests()
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	s.hub.Publish(queue.Event{Type: "request.updated"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+}
+
+func (s *Server) apiDiscardAll(w http.ResponseWriter, _ *http.Request) {
+	discarded, err := s.queue.DiscardAll()
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "discarded": discarded})
 }
 
 // RequestDetail is everything the operator needs to answer one request.

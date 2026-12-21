@@ -109,6 +109,8 @@ type Model struct {
 	history       []client.RequestItem
 	historyIdx    int
 	historyFilter string
+	historyStatus string
+	historyLimit  int
 
 	filtering   bool
 	filterInput textinput.Model
@@ -259,6 +261,7 @@ func New(opts Options) *Model {
 		theme:           newTheme(),
 		width:           100,
 		height:          30,
+		historyLimit:    200,
 		settings:        client.Settings{StreamMode: openai.ModeWordChunk, CharGraceMS: 250},
 		filterInput:     filterIn,
 		viewport:        vp,
@@ -410,14 +413,22 @@ func (m *Model) loadMeta() tea.Cmd {
 
 func (m *Model) loadRequests(done bool) tea.Cmd {
 	c, base := m.client, m.ctx
-	search := m.pendingFilter
+	opts := client.ListOptions{
+		Done:   done,
+		Search: m.pendingFilter,
+		Limit:  200,
+	}
 	if done {
-		search = m.historyFilter
+		opts.Search = m.historyFilter
+		opts.Status = m.historyStatus
+		if m.historyLimit > 0 {
+			opts.Limit = m.historyLimit
+		}
 	}
 	return func() tea.Msg {
 		ctx, cancel := opContext(base)
 		defer cancel()
-		items, err := c.ListRequests(ctx, done, search, 200)
+		items, err := c.ListRequestsFiltered(ctx, opts)
 		return requestsLoadedMsg{done: done, items: items, err: err}
 	}
 }
@@ -1074,6 +1085,26 @@ func (m *Model) requeueCmd(id string) tea.Cmd {
 		defer cancel()
 		err := c.Requeue(ctx, id)
 		return actionDoneMsg{toast: fmt.Sprintf("Returned %s to queue", shortID(id)), err: err, refresh: true}
+	}
+}
+
+func (m *Model) discardAllCmd() tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		n, err := c.DiscardAllPending(ctx)
+		return actionDoneMsg{toast: fmt.Sprintf("Discarded %d pending requests", n), err: err, refresh: true}
+	}
+}
+
+func (m *Model) clearHistoryCmd() tea.Cmd {
+	c, base := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := opContext(base)
+		defer cancel()
+		n, err := c.ClearHistory(ctx)
+		return actionDoneMsg{toast: fmt.Sprintf("Cleared %d finished requests", n), err: err, refresh: true}
 	}
 }
 

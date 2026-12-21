@@ -137,6 +137,13 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m.timeoutCmd(id)
 			})
 		}
+	case "D":
+		if len(m.pending) > 0 {
+			n := len(m.pending)
+			m.openConfirm("Discard All Pending?", fmt.Sprintf("Discard all %d pending requests (returns 503 to waiting clients).", n), "D", func() tea.Cmd {
+				return m.discardAllCmd()
+			})
+		}
 	case "/":
 		m.filtering = true
 		m.filterInput.SetValue(m.pendingFilter)
@@ -157,6 +164,16 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.viewport.HalfViewUp()
 	}
 	return m, nil
+}
+
+func nextHistoryStatus(cur string) string {
+	order := []string{"", "answered", "streamed", "errored", "discarded", "timed_out", "interrupted"}
+	for i, s := range order {
+		if s == cur {
+			return order[(i+1)%len(order)]
+		}
+	}
+	return ""
 }
 
 func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -191,6 +208,24 @@ func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.expandTools = !m.expandTools
 		m.clearSelection()
 		m.refreshViewport()
+	case "F":
+		m.historyStatus = nextHistoryStatus(m.historyStatus)
+		m.historyIdx = 0
+		label := "all"
+		if m.historyStatus != "" {
+			label = m.historyStatus
+		}
+		return m, tea.Batch(m.loadRequests(true), m.setToast("History filter: "+label, false))
+	case "L":
+		if m.historyLimit <= 0 {
+			m.historyLimit = 200
+		}
+		m.historyLimit += 200
+		return m, tea.Batch(m.loadRequests(true), m.setToast(fmt.Sprintf("History limit: %d", m.historyLimit), false))
+	case "C":
+		m.openConfirm("Clear History?", "Delete all finished requests and stored responses.", "C", func() tea.Cmd {
+			return m.clearHistoryCmd()
+		})
 	case "y":
 		return m, m.copyDetailCmd()
 	case "v":

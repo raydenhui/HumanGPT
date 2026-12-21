@@ -266,17 +266,36 @@ func (c *Client) Meta(ctx context.Context) (*Meta, error) {
 	return &m, nil
 }
 
-// ListRequests lists pending or finished requests.
-func (c *Client) ListRequests(ctx context.Context, done bool, search string, limit int) ([]RequestItem, error) {
+// ListOptions configures GET /api/requests filtering and pagination.
+type ListOptions struct {
+	Done     bool
+	Search   string
+	Status   string
+	Endpoint string
+	Limit    int
+	Offset   int
+}
+
+// ListRequestsFiltered lists requests with optional status, endpoint, search, limit, and offset.
+func (c *Client) ListRequestsFiltered(ctx context.Context, opts ListOptions) ([]RequestItem, error) {
 	v := url.Values{}
-	if done {
+	if opts.Done {
 		v.Set("state", "done")
 	}
-	if search != "" {
-		v.Set("q", search)
+	if opts.Search != "" {
+		v.Set("q", opts.Search)
 	}
-	if limit > 0 {
-		v.Set("limit", strconv.Itoa(limit))
+	if opts.Status != "" {
+		v.Set("status", opts.Status)
+	}
+	if opts.Endpoint != "" {
+		v.Set("endpoint", opts.Endpoint)
+	}
+	if opts.Limit > 0 {
+		v.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Offset > 0 {
+		v.Set("offset", strconv.Itoa(opts.Offset))
 	}
 	path := "/api/requests"
 	if enc := v.Encode(); enc != "" {
@@ -289,6 +308,33 @@ func (c *Client) ListRequests(ctx context.Context, done bool, search string, lim
 		return nil, err
 	}
 	return out.Requests, nil
+}
+
+// ListRequests lists pending or finished requests.
+func (c *Client) ListRequests(ctx context.Context, done bool, search string, limit int) ([]RequestItem, error) {
+	return c.ListRequestsFiltered(ctx, ListOptions{Done: done, Search: search, Limit: limit})
+}
+
+// ClearHistory deletes all finished requests and returns how many were removed.
+func (c *Client) ClearHistory(ctx context.Context) (int64, error) {
+	var out struct {
+		Deleted int64 `json:"deleted"`
+	}
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/requests", nil, &out); err != nil {
+		return 0, err
+	}
+	return out.Deleted, nil
+}
+
+// DiscardAllPending discards all pending requests and returns how many were released.
+func (c *Client) DiscardAllPending(ctx context.Context) (int, error) {
+	var out struct {
+		Discarded int `json:"discarded"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/requests/discard-all", nil, &out); err != nil {
+		return 0, err
+	}
+	return out.Discarded, nil
 }
 
 // GetRequest fetches the full detail for one request.

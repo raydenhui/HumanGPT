@@ -178,9 +178,12 @@ func (s *Store) GetRequest(id string) (*Request, error) {
 
 // ListFilter selects requests for ListRequests.
 type ListFilter struct {
-	Pending bool // true: pending only, oldest first; false: finished, newest first
-	Limit   int
-	Search  string // matched against model and summary text
+	Pending  bool // true: pending only, oldest first; false: finished, newest first
+	Limit    int
+	Offset   int
+	Search   string // matched against model and summary text
+	Status   string // optional exact state filter when Pending is false
+	Endpoint string // optional exact endpoint filter
 }
 
 // ListRequests lists pending or finished requests.
@@ -194,6 +197,14 @@ func (s *Store) ListRequests(f ListFilter) ([]*Request, error) {
 		q += `state = 'pending'`
 	} else {
 		q += `state != 'pending'`
+		if f.Status != "" {
+			q += ` AND state = ?`
+			args = append(args, f.Status)
+		}
+	}
+	if f.Endpoint != "" {
+		q += ` AND endpoint = ?`
+		args = append(args, f.Endpoint)
 	}
 	if f.Search != "" {
 		q += ` AND (model LIKE ? OR summary LIKE ? OR id LIKE ?)`
@@ -207,6 +218,10 @@ func (s *Store) ListRequests(f ListFilter) ([]*Request, error) {
 	}
 	q += ` LIMIT ?`
 	args = append(args, f.Limit)
+	if f.Offset > 0 {
+		q += ` OFFSET ?`
+		args = append(args, f.Offset)
+	}
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -221,6 +236,53 @@ func (s *Store) ListRequests(f ListFilter) ([]*Request, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// DeleteFinishedRequests deletes every non-pending request and its stored response.
+func (s *Store) DeleteFinishedRequests() (int64, error) {
+	return s.PruneRequests(0, false)
+}
+
+// PruneRequests removes non-pending requests updated at or before now-olderThan
+// (or all finished requests when olderThan <= 0). When vacuum is true, VACUUM
+// runs after the transaction commits.
+func (s *Store) PruneRequests(olderThan time.Duration, vacuum bool) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	var deleted int64
+	if olderThan > 0 {
+		cutoff := float64(time.Now().Add(-olderThan).UnixNano()) / 1e9
+		if _, err := tx.Exec(`DELETE FROM responses WHERE request_id IN (SELECT id FROM requests WHERE state != 'pending' AND updated_at <= ?)`, cutoff); err != nil {
+			return 0, err
+		}
+		res, err := tx.Exec(`DELETE FROM requests WHERE state != 'pending' AND updated_at <= ?`, cutoff)
+		if err != nil {
+			return 0, err
+		}
+		deleted, _ = res.RowsAffected()
+	} else {
+		if _, err := tx.Exec(`DELETE FROM responses WHERE request_id IN (SELECT id FROM requests WHERE state != 'pending')`); err != nil {
+			return 0, err
+		}
+		res, err := tx.Exec(`DELETE FROM requests WHERE state != 'pending'`)
+		if err != nil {
+			return 0, err
+		}
+		deleted, _ = res.RowsAffected()
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if vacuum {
+		if _, err := s.db.Exec(`VACUUM`); err != nil {
+			return deleted, fmt.Errorf("vacuum: %w", err)
+		}
+	}
+	return deleted, nil
 }
 
 // CountPending returns the number of pending requests.

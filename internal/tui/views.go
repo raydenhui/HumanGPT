@@ -373,6 +373,9 @@ func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, t
 	if filter != "" && !m.filtering {
 		head += " " + m.theme.muted.Render("["+filter+"]")
 	}
+	if title == "HISTORY" && m.historyStatus != "" {
+		head += " " + m.theme.keyHint.Render("[status:"+m.historyStatus+"]")
+	}
 	lines = append(lines, truncate(head, innerW))
 	if m.filtering {
 		lines = append(lines, truncate(m.filterInput.View(), innerW))

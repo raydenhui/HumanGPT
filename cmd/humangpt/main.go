@@ -64,6 +64,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return attach(args, stderr)
 	case "rules":
 		return runRules(args, stdout, stderr)
+	case "db":
+		return runDB(args, stdout, stderr)
+	case "queue":
+		return runQueue(args, stdout, stderr)
+	case "reply":
+		return runReply(args, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "humangpt: unknown command %q\n\n", cmd)
 		usage(stderr)
@@ -78,10 +84,13 @@ Usage:
   humangpt [flags]                  run the API server and TUI together
   humangpt serve [flags]            run the headless API server (for Docker or CI)
   humangpt attach [url] [flags]     attach the TUI to a running server
+  humangpt queue list|show ...      inspect queued or finished requests via /api
+  humangpt reply <id> [flags]       answer, discard, timeout, or error a request
+  humangpt db prune [flags]         prune old finished requests from SQLite
   humangpt rules check <file>       validate a YAML rules file
   humangpt version                  print the version
 
-Run "humangpt serve -h" or "humangpt attach -h" for command flags.
+Run "humangpt <command> -h" for command flags.
 `)
 }
 

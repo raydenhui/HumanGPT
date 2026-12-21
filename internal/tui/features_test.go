@@ -168,3 +168,62 @@ func TestParallelToolCallsFalseBlocksSecondCall(t *testing.T) {
 		t.Fatalf("expected Ctrl+S blocked: staged=%d toast=%q", len(h.m.stagedCalls[id]), h.m.toast)
 	}
 }
+
+func TestHistoryFiltersClearAndDiscardAll(t *testing.T) {
+	h := newTUIHarness(t)
+	ch1 := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"p1"}]}`)
+	ch2 := h.park("/v1/chat/completions", `{"model":"human-gpt","messages":[{"role":"user","content":"p2"}]}`)
+	h.drive(h.m.Init())
+
+	// Queue D opens confirm modal and discards all pending requests.
+	h.sendKey(keyChar("D"))
+	if h.m.modal != modalConfirm {
+		t.Fatalf("expected confirm modal on D, got %v", h.m.modal)
+	}
+	h.sendKey(keyChar("y"))
+	if r := <-ch1; r == nil || r.StatusCode != 503 {
+		t.Fatalf("expected 503 for p1, got %+v", r)
+	} else {
+		r.Body.Close()
+	}
+	if r := <-ch2; r == nil || r.StatusCode != 503 {
+		t.Fatalf("expected 503 for p2, got %+v", r)
+	} else {
+		r.Body.Close()
+	}
+	if len(h.m.pending) != 0 {
+		t.Fatalf("expected pending empty after D+y, got %d", len(h.m.pending))
+	}
+
+	// Switch to History: F cycles status filter ("" -> "answered" -> "streamed" -> "errored" -> "discarded").
+	h.sendKey(keyChar("2"))
+	h.sendKey(keyChar("F"))
+	if h.m.historyStatus != "answered" || len(h.m.history) != 0 {
+		t.Fatalf("expected answered filter with 0 items, status=%q len=%d", h.m.historyStatus, len(h.m.history))
+	}
+	if !strings.Contains(h.m.View(), "[status:answered]") {
+		t.Fatalf("expected [status:answered] pill in History header:\n%s", h.m.View())
+	}
+	h.sendKey(keyChar("F")) // streamed
+	h.sendKey(keyChar("F")) // errored
+	h.sendKey(keyChar("F")) // discarded
+	if h.m.historyStatus != "discarded" || len(h.m.history) != 2 {
+		t.Fatalf("expected discarded filter with 2 items, status=%q len=%d", h.m.historyStatus, len(h.m.history))
+	}
+
+	// L increases historyLimit by 200.
+	h.sendKey(keyChar("L"))
+	if h.m.historyLimit != 400 {
+		t.Fatalf("expected historyLimit=400, got %d", h.m.historyLimit)
+	}
+
+	// C opens confirm modal and clears finished history.
+	h.sendKey(keyChar("C"))
+	if h.m.modal != modalConfirm {
+		t.Fatalf("expected confirm modal on C, got %v", h.m.modal)
+	}
+	h.sendKey(keyChar("y"))
+	if len(h.m.history) != 0 {
+		t.Fatalf("expected empty history after C+y, got %d", len(h.m.history))
+	}
+}
