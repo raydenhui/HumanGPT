@@ -28,7 +28,7 @@ Automated requests short-circuit before `park`: `POST /v1/embeddings` computes d
 ## Layout
 
 ```
-cmd/humangpt/        # CLI entry point (tui, serve, attach, rules check, version)
+cmd/humangpt/        # CLI entry point (tui, serve, attach, queue, reply, db prune, rules check, version)
 internal/
 ├── config/          # .env + env var + CLI flag config
 ├── store/           # SQLite storage via modernc.org/sqlite (CGO-free)
@@ -50,13 +50,14 @@ scripts/             # install.sh verification script
 SQLite database at `DB_PATH` (defaulting to the user's XDG / Application Support / AppData folder):
 
 - `requests`: id, endpoint, model, raw JSON `body`, parsed `summary`, `state`, `created_at`,
-  `answered_at`, `answered_by`, `claimed_by` / `claimed_at`, `interrupted_at`, `stream_mode`,
-  `timeout_at`.
-- `responses`: linked to a request. Full response JSON, `finish_reason`, `is_tool_call`,
-  `tool_name`, `tool_arguments`, `stream_mode`, `created_at`.
+  `updated_at`, `answered_at`, `answered_by`, `claimed_by` / `claimed_at`, `stream`, `stream_mode`.
+- `responses`: linked to a request. Full response JSON, serialized operator answer,
+  `finish_reason`, `created_at`.
 - `templates`: name, body, timestamps.
-- `models_meta`: `model_id`, `description`, `pricing`. Merged with `MODELS_CONFIG` and edited in Settings.
-- `settings`: key/value store for default stream mode (`word-chunk` or `once`) and chunk delay.
+- `models`: `id`, `description`, `pricing`, `vision`, `tool_use`, `max_model_len`. Merged with
+  `MODELS_CONFIG` and edited in Settings.
+- `settings`: key/value store for default stream mode (`word-chunk`, `char-chunk`, or `once`),
+  chunk delay, char grace delay, timeout, theme, bell, API key, and rules pause state.
 
 ## Request states
 
