@@ -20,6 +20,7 @@ const (
 // Answer is what the operator sends back.
 type Answer struct {
 	Text         string     `json:"text"`
+	Reasoning    string     `json:"reasoning,omitempty"`
 	Refusal      string     `json:"refusal,omitempty"`
 	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
 	FinishReason string     `json:"finish_reason,omitempty"`
@@ -27,11 +28,13 @@ type Answer struct {
 
 // Meta is the request data an envelope needs.
 type Meta struct {
-	RequestID    string
-	Model        string
-	PromptTokens int
-	Created      int64
-	ToolChoice   any
+	RequestID          string
+	Model              string
+	PromptTokens       int
+	Created            int64
+	ToolChoice         any
+	PreviousResponseID string
+	ParallelToolCalls  *bool
 }
 
 // RandomHex returns n random bytes as hex.
@@ -59,8 +62,20 @@ func ChatID(requestID string) string { return "chatcmpl-" + idSuffix(requestID) 
 // ResponseID is the Responses API id for a request.
 func ResponseID(requestID string) string { return "resp_" + idSuffix(requestID) }
 
+// RequestIDFromResponseID maps a Responses API id (resp_...) back to its request id (req_...).
+func RequestIDFromResponseID(respID string) (string, bool) {
+	suffix, ok := strings.CutPrefix(respID, "resp_")
+	if !ok || suffix == "" {
+		return "", false
+	}
+	return "req_" + suffix, true
+}
+
 // MessageItemID is the id of the Responses message item for a request.
 func MessageItemID(requestID string) string { return "msg_" + idSuffix(requestID) }
+
+// ReasoningItemID is the id of the Responses reasoning item for a request.
+func ReasoningItemID(requestID string) string { return "rs_" + idSuffix(requestID) }
 
 // Normalize checks the answer and fills in defaults: tool call ids, "{}" for
 // empty arguments, and the finish reason.
@@ -122,10 +137,11 @@ type ChatChoice struct {
 
 // ChatMessage is the assistant message of a choice.
 type ChatMessage struct {
-	Role      string         `json:"role"`
-	Content   *string        `json:"content"`
-	Refusal   *string        `json:"refusal"`
-	ToolCalls []ChatToolCall `json:"tool_calls,omitempty"`
+	Role             string         `json:"role"`
+	Content          *string        `json:"content"`
+	Refusal          *string        `json:"refusal"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
+	ToolCalls        []ChatToolCall `json:"tool_calls,omitempty"`
 }
 
 // ChatToolCall is a tool call in chat shape.
@@ -161,13 +177,13 @@ func chatUsage(meta Meta, a Answer) ChatUsage {
 		CompletionTokens:        completion,
 		TotalTokens:             prompt + completion,
 		PromptTokensDetails:     map[string]int{"cached_tokens": 0},
-		CompletionTokensDetails: map[string]int{"reasoning_tokens": 0},
+		CompletionTokensDetails: map[string]int{"reasoning_tokens": ReasoningTokens(a)},
 	}
 }
 
 // BuildChat wraps a normalized answer in a chat completion envelope.
 func BuildChat(meta Meta, a Answer) *ChatCompletion {
-	msg := ChatMessage{Role: "assistant"}
+	msg := ChatMessage{Role: "assistant", ReasoningContent: a.Reasoning}
 	if a.Refusal != "" {
 		ref := a.Refusal
 		msg.Refusal = &ref
@@ -196,20 +212,21 @@ func BuildChat(meta Meta, a Answer) *ChatCompletion {
 
 // Response is the non-streaming Responses API envelope.
 type Response struct {
-	ID                string         `json:"id"`
-	Object            string         `json:"object"`
-	CreatedAt         int64          `json:"created_at"`
-	Status            string         `json:"status"`
-	Model             string         `json:"model"`
-	Output            []any          `json:"output"`
-	ParallelToolCalls bool           `json:"parallel_tool_calls"`
-	ToolChoice        any            `json:"tool_choice"`
-	Tools             []any          `json:"tools"`
-	Usage             *ResponseUsage `json:"usage"`
-	Error             any            `json:"error"`
-	IncompleteDetails any            `json:"incomplete_details"`
-	Instructions      any            `json:"instructions"`
-	Metadata          map[string]any `json:"metadata"`
+	ID                 string         `json:"id"`
+	Object             string         `json:"object"`
+	CreatedAt          int64          `json:"created_at"`
+	Status             string         `json:"status"`
+	Model              string         `json:"model"`
+	Output             []any          `json:"output"`
+	ParallelToolCalls  bool           `json:"parallel_tool_calls"`
+	ToolChoice         any            `json:"tool_choice"`
+	Tools              []any          `json:"tools"`
+	Usage              *ResponseUsage `json:"usage"`
+	Error              any            `json:"error"`
+	IncompleteDetails  any            `json:"incomplete_details"`
+	Instructions       any            `json:"instructions"`
+	Metadata           map[string]any `json:"metadata"`
+	PreviousResponseID *string        `json:"previous_response_id,omitempty"`
 }
 
 // ResponseUsage is the Responses usage block.
@@ -219,6 +236,20 @@ type ResponseUsage struct {
 	OutputTokens        int            `json:"output_tokens"`
 	OutputTokensDetails map[string]int `json:"output_tokens_details"`
 	TotalTokens         int            `json:"total_tokens"`
+}
+
+// ReasoningSummaryPart is a summary text block inside a Responses reasoning item.
+type ReasoningSummaryPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// ReasoningItem is a Responses "reasoning" output item.
+type ReasoningItem struct {
+	Type    string                 `json:"type"`
+	ID      string                 `json:"id"`
+	Status  string                 `json:"status"`
+	Summary []ReasoningSummaryPart `json:"summary"`
 }
 
 // MessageItem is a Responses "message" output item.
@@ -255,10 +286,18 @@ func newMessageItem(id, text, status string) MessageItem {
 	}
 }
 
-// BuildResponse wraps a normalized answer in a Responses envelope. A text
-// part comes first as a message item, then one function_call item per call.
+// BuildResponse wraps a normalized answer in a Responses envelope. A reasoning
+// item (if present) comes first, then the message item, then function_call items.
 func BuildResponse(meta Meta, a Answer) *Response {
 	var output []any
+	if a.Reasoning != "" {
+		output = append(output, ReasoningItem{
+			Type:    "reasoning",
+			ID:      ReasoningItemID(meta.RequestID),
+			Status:  "completed",
+			Summary: []ReasoningSummaryPart{{Type: "summary_text", Text: a.Reasoning}},
+		})
+	}
 	if a.Refusal != "" {
 		output = append(output, MessageItem{
 			Type: "message", ID: MessageItemID(meta.RequestID), Status: "completed", Role: "assistant",
@@ -279,15 +318,23 @@ func BuildResponse(meta Meta, a Answer) *Response {
 	if toolChoice == nil {
 		toolChoice = "auto"
 	}
+	parallel := true
+	if meta.ParallelToolCalls != nil {
+		parallel = *meta.ParallelToolCalls
+	}
 	r := &Response{
 		ID: ResponseID(meta.RequestID), Object: "response", CreatedAt: meta.Created,
-		Status: "completed", Model: meta.Model, Output: output, ParallelToolCalls: true,
+		Status: "completed", Model: meta.Model, Output: output, ParallelToolCalls: parallel,
 		ToolChoice: toolChoice, Tools: []any{}, Metadata: map[string]any{},
 		Usage: &ResponseUsage{
 			InputTokens: prompt, InputTokensDetails: map[string]int{"cached_tokens": 0},
-			OutputTokens: completion, OutputTokensDetails: map[string]int{"reasoning_tokens": 0},
+			OutputTokens: completion, OutputTokensDetails: map[string]int{"reasoning_tokens": ReasoningTokens(a)},
 			TotalTokens: prompt + completion,
 		},
+	}
+	if meta.PreviousResponseID != "" {
+		prev := meta.PreviousResponseID
+		r.PreviousResponseID = &prev
 	}
 	switch a.FinishReason {
 	case FinishLength:

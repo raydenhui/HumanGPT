@@ -527,3 +527,147 @@ async def test_record_and_replay_roundtrip(binary, tmp_path):
             assert res2.choices[0].message.content == "recorded ok"
     finally:
         srv2.stop()
+
+
+async def test_responses_previous_response_id_and_retrieve_delete(sdk, operator):
+    t1 = asyncio.create_task(sdk.responses.create(model="human-gpt", input="Remember code 42."))
+    r1_row = await operator.pending("/v1/responses")
+    await operator.answer(r1_row["id"], text="Stored 42.")
+    resp1 = await t1
+
+    fetched = await sdk.responses.retrieve(resp1.id)
+    assert fetched.id == resp1.id
+
+    t2 = asyncio.create_task(
+        sdk.responses.create(model="human-gpt", previous_response_id=resp1.id, input="What was the code?")
+    )
+    r2_row = await operator.pending("/v1/responses")
+    det = (await operator.client.get(f"/requests/{r2_row['id']}")).json()
+    roles_texts = [(m["role"], m.get("text", "")) for m in det["summary"]["messages"]]
+    assert any("Remember code 42." in txt for role, txt in roles_texts if role == "user")
+    assert any("Stored 42." in txt for role, txt in roles_texts if role == "assistant")
+    await operator.answer(r2_row["id"], text="42.")
+    resp2 = await t2
+    assert resp2.previous_response_id == resp1.id
+
+    await sdk.responses.delete(resp1.id)
+    with pytest.raises(openai.NotFoundError):
+        await sdk.responses.retrieve(resp1.id)
+
+
+async def test_reasoning_chat_and_responses_stream(sdk, operator):
+    t_chat = asyncio.create_task(
+        sdk.chat.completions.create(model="human-gpt", messages=[{"role": "user", "content": "2+2?"}])
+    )
+    chat_row = await operator.pending()
+    await operator.answer(chat_row["id"], text="4", reasoning="Adding 2 and 2 equals 4.")
+    comp = await t_chat
+    assert comp.choices[0].message.content == "4"
+    assert comp.choices[0].message.model_dump().get("reasoning_content") == "Adding 2 and 2 equals 4."
+    assert comp.usage.completion_tokens_details.reasoning_tokens > 0
+
+    t_stream = asyncio.create_task(sdk.responses.create(model="human-gpt", input="Think.", stream=True))
+    resp_row = await operator.pending("/v1/responses")
+    await operator.answer(resp_row["id"], text="Answer.", reasoning="Step one.")
+    events = [ev async for ev in await t_stream]
+    event_types = [ev.type for ev in events]
+    assert "response.reasoning_summary_text.delta" in event_types
+    assert "response.reasoning_summary_text.done" in event_types
+    completed = events[-1].response
+    assert completed.output[0].type == "reasoning"
+    assert completed.output[0].summary[0].text == "Step one."
+    assert completed.usage.output_tokens_details.reasoning_tokens > 0
+
+
+async def test_multiturn_rules_and_auto_json(binary, tmp_path):
+    from conftest import Operator, Server
+
+    rules_path = tmp_path / "rules.yaml"
+    rules_path.write_text(
+        """rules:
+  - name: first_greeting
+    mode: auto
+    once: true
+    match:
+      user_regex: '^hi$'
+    reply:
+      text: 'first only'
+  - name: after_tool
+    mode: auto
+    match:
+      last_role: tool
+    reply:
+      text: 'tool={{last_tool_result}}'
+  - name: json_auto
+    mode: auto
+    match:
+      user_regex: 'give json'
+    reply:
+      auto_json: true
+""",
+        encoding="utf-8",
+    )
+    srv = Server(binary, tmp_path, {"RULES_FILE": str(rules_path)})
+    try:
+        async with (
+            httpx.AsyncClient(base_url=srv.base_url + "/api", timeout=10) as op_http,
+            openai.AsyncOpenAI(api_key="sk-x", base_url=srv.base_url + "/v1", max_retries=0) as client,
+        ):
+            op = Operator(op_http)
+            r1 = await client.chat.completions.create(model="human-gpt", messages=[{"role": "user", "content": "hi"}])
+            assert r1.choices[0].message.content == "first only"
+
+            t2 = asyncio.create_task(
+                client.chat.completions.create(model="human-gpt", messages=[{"role": "user", "content": "hi"}])
+            )
+            pending = await op.pending()
+            await op.answer(pending["id"], text="second manual")
+            assert (await t2).choices[0].message.content == "second manual"
+
+            r_tool = await client.chat.completions.create(
+                model="human-gpt",
+                messages=[
+                    {"role": "user", "content": "weather?"},
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}}
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "c1", "content": "sunny"},
+                ],
+            )
+            assert r_tool.choices[0].message.content == "tool=sunny"
+
+            r_json = await client.chat.completions.create(
+                model="human-gpt",
+                messages=[{"role": "user", "content": "give json"}],
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "city_info",
+                        "schema": {
+                            "type": "object",
+                            "required": ["city"],
+                            "properties": {"city": {"type": "string"}},
+                        },
+                    },
+                },
+            )
+            assert "city" in json.loads(r_json.choices[0].message.content)
+    finally:
+        srv.stop()
+
+
+async def test_model_capabilities_update(sdk, operator):
+    resp = await operator.client.put(
+        "/models/human-gpt",
+        json={"description": "No vision", "vision": False, "tool_use": False, "max_model_len": 32000},
+    )
+    assert resp.status_code == 200
+    model = await sdk.models.retrieve("human-gpt")
+    raw = model.model_dump()
+    assert raw["supports_vision"] is False
+    assert raw["max_model_len"] == 32000
+    assert raw["input_modalities"] == ["text"]
+    assert raw["capabilities"]["tool_use"] is False

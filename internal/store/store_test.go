@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -202,5 +203,75 @@ func TestModelsAndSettings(t *testing.T) {
 	_ = s.SetSetting("k", "v2")
 	if s.GetSetting("k", "def") != "v2" {
 		t.Fatal("setting")
+	}
+}
+
+func TestLegacyModelsTableMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE models (id TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', pricing TEXT NOT NULL DEFAULT '')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO models (id, description, pricing) VALUES ('old-m', 'legacy', '')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open legacy db failed: %v", err)
+	}
+	defer s.Close()
+
+	ms, err := s.ListModelMeta()
+	if err != nil || len(ms) != 1 || ms[0].ID != "old-m" || ms[0].Vision != nil || ms[0].ToolUse != nil || ms[0].MaxModelLen != 0 {
+		t.Fatalf("unexpected migrated row: err=%v ms=%+v", err, ms)
+	}
+
+	vis, tools := false, true
+	if err := s.SaveModelMeta(ModelMeta{ID: "old-m", Description: "upgraded", Vision: &vis, ToolUse: &tools, MaxModelLen: 64000}); err != nil {
+		t.Fatal(err)
+	}
+	ms, err = s.ListModelMeta()
+	if err != nil || len(ms) != 1 || ms[0].Vision == nil || *ms[0].Vision != false || ms[0].ToolUse == nil || *ms[0].ToolUse != true || ms[0].MaxModelLen != 64000 {
+		t.Fatalf("unexpected round-trip row: err=%v ms=%+v", err, ms)
+	}
+}
+
+func TestListFiltersDeleteFinishedAndPrune(t *testing.T) {
+	s := open(t)
+	_ = s.CreateRequest(&Request{ID: "req_a", Endpoint: "/v1/chat/completions", Model: "m", Body: []byte(`{}`), Summary: []byte(`{}`), StreamMode: "once"})
+	_ = s.Complete("req_a", StateAnswered, "alice", &Response{Body: []byte(`{}`), Answer: []byte(`{}`), FinishReason: "stop"})
+	_ = s.CreateRequest(&Request{ID: "req_b", Endpoint: "/v1/responses", Model: "m", Body: []byte(`{}`), Summary: []byte(`{}`), StreamMode: "once"})
+	_ = s.Release("req_b", StateDiscarded)
+	_ = s.CreateRequest(&Request{ID: "req_p", Endpoint: "/v1/chat/completions", Model: "m", Body: []byte(`{}`), Summary: []byte(`{}`), StreamMode: "once"})
+
+	ansRows, err := s.ListRequests(ListFilter{Status: StateAnswered})
+	if err != nil || len(ansRows) != 1 || ansRows[0].ID != "req_a" {
+		t.Fatalf("status filter err=%v rows=%+v", err, ansRows)
+	}
+	respRows, err := s.ListRequests(ListFilter{Endpoint: "/v1/responses"})
+	if err != nil || len(respRows) != 1 || respRows[0].ID != "req_b" {
+		t.Fatalf("endpoint filter err=%v rows=%+v", err, respRows)
+	}
+	offRows, err := s.ListRequests(ListFilter{Limit: 1, Offset: 1})
+	if err != nil || len(offRows) != 1 || offRows[0].ID != "req_a" {
+		t.Fatalf("offset filter err=%v rows=%+v", err, offRows)
+	}
+
+	deleted, err := s.PruneRequests(0, true)
+	if err != nil || deleted != 2 {
+		t.Fatalf("prune err=%v deleted=%d", err, deleted)
+	}
+	if _, err := s.GetResponse("req_a"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("expected response deleted with finished request")
+	}
+	if _, err := s.GetRequest("req_p"); err != nil {
+		t.Fatalf("expected pending request preserved: %v", err)
 	}
 }

@@ -294,6 +294,9 @@ func (m *Model) handleRequestsMousePress(px, py int) (tea.Model, tea.Cmd) {
 	if m.zones.inRect("detail:staged", px, py) && m.activeTab == tabQueue {
 		return m, m.openToolModal()
 	}
+	if m.zones.inRect("detail:reasoning", px, py) && m.activeTab == tabQueue {
+		return m, m.openReasoningModal()
+	}
 	if m.zones.inRect("detail:composer", px, py) && m.activeTab == tabQueue {
 		sel := m.selectedItem()
 		if sel != nil && sel.State == store.StatePending {
@@ -485,17 +488,33 @@ func (m *Model) handleModalMousePress(px, py int) (tea.Model, tea.Cmd) {
 	}
 
 	if m.modal == modalModelEditor {
-		if m.zones.inRect("modedit:id", px, py) && m.modelAdding {
-			m.modelFocusDesc = false
-			m.modelDescInput.Blur()
-			m.modelIDInput.Focus()
+		switch {
+		case m.zones.inRect("modedit:id", px, py) && m.modelAdding:
+			m.modelFieldIdx = 0
+			m.focusModelEditorField()
 			return m, textinput.Blink
-		}
-		if m.zones.inRect("modedit:desc", px, py) {
-			m.modelFocusDesc = true
-			m.modelIDInput.Blur()
-			m.modelDescInput.Focus()
+		case m.zones.inRect("modedit:desc", px, py):
+			m.modelFieldIdx = 1
+			m.focusModelEditorField()
 			return m, textinput.Blink
+		case m.zones.inRect("modedit:price", px, py):
+			m.modelFieldIdx = 2
+			m.focusModelEditorField()
+			return m, textinput.Blink
+		case m.zones.inRect("modedit:ctx", px, py):
+			m.modelFieldIdx = 3
+			m.focusModelEditorField()
+			return m, textinput.Blink
+		case m.zones.inRect("modedit:vision", px, py):
+			m.modelFieldIdx = 4
+			m.modelVision = !m.modelVision
+			m.focusModelEditorField()
+			return m, nil
+		case m.zones.inRect("modedit:tools", px, py):
+			m.modelFieldIdx = 5
+			m.modelToolUse = !m.modelToolUse
+			m.focusModelEditorField()
+			return m, nil
 		}
 		return m, nil
 	}
@@ -585,6 +604,8 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 			return m.handleAPIKeyEditorKey(tea.KeyMsg{Type: tea.KeyEnter})
 		case m.modal == modalTimeout:
 			return m.handleTimeoutEditorKey(tea.KeyMsg{Type: tea.KeyEnter})
+		case m.modal == modalReasoning:
+			return m.handleReasoningModalKey(tea.KeyMsg{Type: tea.KeyCtrlS})
 		case m.composing:
 			return m, m.submitComposer()
 		}

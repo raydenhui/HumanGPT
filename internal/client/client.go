@@ -64,14 +64,25 @@ type Settings struct {
 	RulesPaused     bool   `json:"rules_paused"`
 }
 
+// ModelCapabilities advertises optional model capabilities.
+type ModelCapabilities struct {
+	Vision    bool `json:"vision"`
+	ToolUse   bool `json:"tool_use"`
+	Streaming bool `json:"streaming"`
+}
+
 // ModelEntry is one entry from the model catalog.
 type ModelEntry struct {
-	ID          string          `json:"id"`
-	Object      string          `json:"object"`
-	Created     int64           `json:"created"`
-	OwnedBy     string          `json:"owned_by"`
-	Description string          `json:"description,omitempty"`
-	Pricing     json.RawMessage `json:"pricing,omitempty"`
+	ID             string             `json:"id"`
+	Object         string             `json:"object"`
+	Created        int64              `json:"created"`
+	OwnedBy        string             `json:"owned_by"`
+	Description    string             `json:"description,omitempty"`
+	Pricing        json.RawMessage    `json:"pricing,omitempty"`
+	MaxModelLen    int                `json:"max_model_len,omitempty"`
+	ContextLength  int                `json:"context_length,omitempty"`
+	Capabilities   *ModelCapabilities `json:"capabilities,omitempty"`
+	SupportsVision bool               `json:"supports_vision"`
 }
 
 // RequestItem is one entry in GET /api/requests.
@@ -118,6 +129,7 @@ type Template struct {
 type AnswerInput struct {
 	Operator     string          `json:"operator,omitempty"`
 	Text         string          `json:"text"`
+	Reasoning    string          `json:"reasoning,omitempty"`
 	Refusal      string          `json:"refusal,omitempty"`
 	ToolCalls    []ToolCallInput `json:"tool_calls,omitempty"`
 	FinishReason string          `json:"finish_reason,omitempty"`
@@ -254,17 +266,36 @@ func (c *Client) Meta(ctx context.Context) (*Meta, error) {
 	return &m, nil
 }
 
-// ListRequests lists pending or finished requests.
-func (c *Client) ListRequests(ctx context.Context, done bool, search string, limit int) ([]RequestItem, error) {
+// ListOptions configures GET /api/requests filtering and pagination.
+type ListOptions struct {
+	Done     bool
+	Search   string
+	Status   string
+	Endpoint string
+	Limit    int
+	Offset   int
+}
+
+// ListRequestsFiltered lists requests with optional status, endpoint, search, limit, and offset.
+func (c *Client) ListRequestsFiltered(ctx context.Context, opts ListOptions) ([]RequestItem, error) {
 	v := url.Values{}
-	if done {
+	if opts.Done {
 		v.Set("state", "done")
 	}
-	if search != "" {
-		v.Set("q", search)
+	if opts.Search != "" {
+		v.Set("q", opts.Search)
 	}
-	if limit > 0 {
-		v.Set("limit", strconv.Itoa(limit))
+	if opts.Status != "" {
+		v.Set("status", opts.Status)
+	}
+	if opts.Endpoint != "" {
+		v.Set("endpoint", opts.Endpoint)
+	}
+	if opts.Limit > 0 {
+		v.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.Offset > 0 {
+		v.Set("offset", strconv.Itoa(opts.Offset))
 	}
 	path := "/api/requests"
 	if enc := v.Encode(); enc != "" {
@@ -277,6 +308,33 @@ func (c *Client) ListRequests(ctx context.Context, done bool, search string, lim
 		return nil, err
 	}
 	return out.Requests, nil
+}
+
+// ListRequests lists pending or finished requests.
+func (c *Client) ListRequests(ctx context.Context, done bool, search string, limit int) ([]RequestItem, error) {
+	return c.ListRequestsFiltered(ctx, ListOptions{Done: done, Search: search, Limit: limit})
+}
+
+// ClearHistory deletes all finished requests and returns how many were removed.
+func (c *Client) ClearHistory(ctx context.Context) (int64, error) {
+	var out struct {
+		Deleted int64 `json:"deleted"`
+	}
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/requests", nil, &out); err != nil {
+		return 0, err
+	}
+	return out.Deleted, nil
+}
+
+// DiscardAllPending discards all pending requests and returns how many were released.
+func (c *Client) DiscardAllPending(ctx context.Context) (int, error) {
+	var out struct {
+		Discarded int `json:"discarded"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/requests/discard-all", nil, &out); err != nil {
+		return 0, err
+	}
+	return out.Discarded, nil
 }
 
 // GetRequest fetches the full detail for one request.
@@ -387,13 +445,23 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelEntry, error) {
 	return out.Models, nil
 }
 
+// ModelSaveInput is the body of PUT /api/models/{id...}.
+type ModelSaveInput struct {
+	Description string          `json:"description"`
+	Pricing     json.RawMessage `json:"pricing,omitempty"`
+	Vision      *bool           `json:"vision,omitempty"`
+	ToolUse     *bool           `json:"tool_use,omitempty"`
+	MaxModelLen int             `json:"max_model_len,omitempty"`
+}
+
+// SaveModelWithOptions creates or updates a model's metadata and capabilities.
+func (c *Client) SaveModelWithOptions(ctx context.Context, id string, in ModelSaveInput) error {
+	return c.doJSON(ctx, http.MethodPut, "/api/models/"+escapeModelID(id), in, nil)
+}
+
 // SaveModel creates or updates a model's metadata.
 func (c *Client) SaveModel(ctx context.Context, id, description string, pricing json.RawMessage) error {
-	in := struct {
-		Description string          `json:"description"`
-		Pricing     json.RawMessage `json:"pricing,omitempty"`
-	}{Description: description, Pricing: pricing}
-	return c.doJSON(ctx, http.MethodPut, "/api/models/"+escapeModelID(id), in, nil)
+	return c.SaveModelWithOptions(ctx, id, ModelSaveInput{Description: description, Pricing: pricing})
 }
 
 // DeleteModel deletes a stored model entry.

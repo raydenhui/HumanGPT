@@ -42,12 +42,16 @@ func (m *Model) resize() {
 	paneH := m.detailPaneHeight(bodyH)
 	m.composer.SetWidth(innerW)
 	m.composer.SetHeight(m.composerHeight(paneH, 0))
+	m.reasoningInput.SetWidth(max(24, min(70, m.width-14)))
+	m.reasoningInput.SetHeight(max(4, min(10, m.height-12)))
 	modalInputW := max(24, min(68, m.width-16))
 	m.tplNameInput.Width = max(16, modalInputW-6)
 	m.tplBodyInput.SetWidth(max(24, min(70, m.width-14)))
 	m.tplBodyInput.SetHeight(max(4, min(10, m.height-14)))
-	m.modelIDInput.Width = max(16, modalInputW-6)
-	m.modelDescInput.Width = max(16, modalInputW-6)
+	m.modelIDInput.Width = max(16, modalInputW-10)
+	m.modelDescInput.Width = max(16, modalInputW-10)
+	m.modelPriceInput.Width = max(16, modalInputW-10)
+	m.modelCtxInput.Width = max(12, modalInputW-10)
 	m.apiKeyInput.Width = max(16, min(64, m.width-12)-6)
 	m.timeoutInput.Width = max(12, min(48, m.width-26))
 	m.syncErrorModalWidths()
@@ -87,6 +91,9 @@ func (m *Model) refreshViewport() {
 			extra++
 		}
 		if len(m.stagedCalls[sel.ID]) > 0 {
+			extra++
+		}
+		if strings.TrimSpace(m.reasoningDrafts[sel.ID]) != "" {
 			extra++
 		}
 		compH := m.composerHeight(paneH, extra)
@@ -164,6 +171,8 @@ func (m *Model) View() string {
 		body = m.overlay(body, m.mark("modal:box", m.renderImageViewerModal()), m.width, bodyH)
 	case modalConfirm:
 		body = m.overlay(body, m.mark("modal:box", m.renderConfirmModal()), m.width, bodyH)
+	case modalReasoning:
+		body = m.overlay(body, m.mark("modal:box", m.renderReasoningModal()), m.width, bodyH)
 	}
 
 	return m.zones.scan(lipgloss.JoinVertical(lipgloss.Left, header, body, footer))
@@ -261,6 +270,8 @@ func (m *Model) renderFooter() string {
 		hints = []footerHint{{"←/→", "prev/next", "next-img"}, {"o", "open external", "open"}, {"v / Esc", "close", "esc"}}
 	case m.modal == modalConfirm:
 		hints = []footerHint{{"y / Enter", "confirm", "confirm-yes"}, {"n / Esc", "cancel", "confirm-no"}}
+	case m.modal == modalReasoning:
+		hints = []footerHint{{"Ctrl+S", "save", "send"}, {"Esc", "cancel", "esc"}}
 	case m.filtering:
 		hints = []footerHint{{"Enter", "apply filter", "enter"}, {"Esc", "clear", "esc"}}
 	case m.composing:
@@ -361,6 +372,9 @@ func (m *Model) renderRequestList(items []client.RequestItem, idx int, filter, t
 	}
 	if filter != "" && !m.filtering {
 		head += " " + m.theme.muted.Render("["+filter+"]")
+	}
+	if title == "HISTORY" && m.historyStatus != "" {
+		head += " " + m.theme.keyHint.Render("[status:"+m.historyStatus+"]")
 	}
 	lines = append(lines, truncate(head, innerW))
 	if m.filtering {
@@ -539,6 +553,12 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 			}
 			parts = append(parts, m.mark("detail:staged", m.theme.lockedBox.Width(innerW).Render(
 				truncate(fmt.Sprintf("Tool calls (%d): %s (t to edit)", len(staged), strings.Join(names, ", ")), max(16, innerW-2)),
+			)))
+		}
+		if rDraft := strings.TrimSpace(m.reasoningDrafts[sel.ID]); rDraft != "" {
+			oneLine := strings.Join(strings.Fields(rDraft), " ")
+			parts = append(parts, m.mark("detail:reasoning", m.theme.lockedBox.Width(innerW).Render(
+				truncate(fmt.Sprintf("Reasoning (%d chars): %s (R to edit)", len(rDraft), oneLine), max(16, innerW-2)),
 			)))
 		}
 		compView := m.composer.View()
@@ -920,8 +940,26 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 	start, end := visibleWindow(len(m.models), m.settingsIdx, maxModelRows)
 	for i := start; i < end; i++ {
 		mod := m.models[i]
+		var tags []string
+		if mod.SupportsVision || (mod.Capabilities != nil && mod.Capabilities.Vision) {
+			tags = append(tags, "[vision]")
+		}
+		if mod.Capabilities == nil || mod.Capabilities.ToolUse {
+			tags = append(tags, "[tools]")
+		}
+		if mod.MaxModelLen > 0 {
+			tags = append(tags, "["+formatContextLen(mod.MaxModelLen)+"]")
+		}
+		capStr := strings.Join(tags, " ")
 		descOneLine := strings.Join(strings.Fields(mod.Description), " ")
-		line := truncate(fmt.Sprintf("%-24s  %-10s  %s", truncate(mod.ID, 24), mod.OwnedBy, truncate(descOneLine, max(10, innerW-40))), innerW)
+		meta := capStr
+		if descOneLine != "" {
+			if meta != "" {
+				meta += "  "
+			}
+			meta += descOneLine
+		}
+		line := truncate(fmt.Sprintf("%-22s  %-8s  %s", truncate(mod.ID, 22), truncate(mod.OwnedBy, 8), meta), innerW)
 		var row string
 		if i == m.settingsIdx {
 			row = m.theme.itemSelected.Width(innerW).Render(line)
@@ -933,19 +971,26 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 	return m.theme.paneFocused.Width(w).Height(paneH).Render(strings.Join(lines, "\n"))
 }
 
+func formatContextLen(n int) string {
+	if n >= 1000 && n%1000 == 0 {
+		return fmt.Sprintf("%dk", n/1000)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
 func (m *Model) renderHelpModal() string {
 	maxW := max(40, m.width-8)
 	rawLines := []string{
 		"HumanGPT TUI Help",
 		"",
 		"Tabs:          1 Queue · 2 History · 3 Templates · 4 Settings",
-		"Queue:         j/k move · Tab scroll · Enter reply · m mode · z size · t tool · e err · s/S · d/x",
-		"Scroll pane:   j/k/↑/↓ line · PgUp/PgDn/Ctrl+U/D page · g/G top/end · s/S fold · Tab/Esc back",
-		"Replying:      Ctrl+S/Alt+Enter send · Ctrl+E editor · Alt+z size · Ctrl+T tpl · Ctrl+G JSON",
-		"Tool modal:    Enter form · Tab scroll desc · g gen · Ctrl+J raw · Ctrl+E editor",
-		"History:       j/k move · Tab scroll · s/S fold · v image · E export · f resend · y copy · R",
+		"Queue:         j/k move · Tab scroll · Enter reply · m mode · z size · t tool · e err · R think",
+		"Queue more:    s/S fold · a rule · T tpl · v/o img · y copy · d/x one · D discard all",
+		"Replying:      Ctrl+S/Alt+Enter send · Ctrl+R think · Ctrl+E editor · Alt+z size · Ctrl+G JSON",
+		"Tool modal:    Enter form · Tab scroll desc · g gen · Ctrl+J raw · Ctrl+E editor · x undo",
+		"History:       j/k move · F status · L +200 · C clear · E export · f resend · R requeue",
 		"Templates:     n new · e edit · d delete (confirms)",
-		"Settings:      m mode · +/-/D delay · g grace · t timeout · p theme · b bell · a/v/Y key · u/R",
+		"Settings:      m mode · +/-/D delay · g grace · t timeout · p theme · b bell · e model · u/R",
 		"",
 		"Press ? or Esc to close.",
 	}
@@ -993,19 +1038,36 @@ func (m *Model) renderTemplateEditorModal() string {
 	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }
 
+func (m *Model) renderToggleRow(label string, val, focused bool) string {
+	box := "[ ]"
+	if val {
+		box = "[x]"
+	}
+	text := fmt.Sprintf("%-9s%s", label+":", box)
+	if focused {
+		return m.theme.itemSelected.Render(text)
+	}
+	return m.theme.itemNormal.Render(text)
+}
+
 func (m *Model) renderModelEditorModal() string {
 	modalW := min(72, max(44, m.width-8))
 	title := "Edit Model"
 	if m.modelAdding {
 		title = "Add Model"
 	}
+	innerW := max(20, modalW-6)
 	lines := []string{
 		m.theme.sectionTitle.Render(title),
 		"",
 		m.mark("modedit:id", m.modelIDInput.View()),
 		m.mark("modedit:desc", m.modelDescInput.View()),
+		m.mark("modedit:price", m.modelPriceInput.View()),
+		m.mark("modedit:ctx", m.modelCtxInput.View()),
+		m.mark("modedit:vision", m.renderToggleRow("Vision", m.modelVision, m.modelFieldIdx == 4)),
+		m.mark("modedit:tools", m.renderToggleRow("Tools", m.modelToolUse, m.modelFieldIdx == 5)),
 		"",
-		m.theme.muted.Render("Tab switch field · Enter/Ctrl+S save · Esc cancel"),
+		m.theme.muted.Render(truncate("Tab field · Space toggle · Enter/Ctrl+S save · Esc cancel", innerW)),
 	}
 	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }
@@ -1330,6 +1392,24 @@ func (m *Model) renderConfirmModal() string {
 		wrapText(m.confirm.detail, innerW),
 		"",
 		yesBtn + "   " + noBtn,
+	}
+	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) renderReasoningModal() string {
+	modalW := min(76, max(44, m.width-8))
+	innerW := max(20, modalW-6)
+	title := "Reasoning / Thinking Trace"
+	if m.reasoningReqID != "" {
+		title += " (" + shortID(m.reasoningReqID) + ")"
+	}
+	lines := []string{
+		m.theme.sectionTitle.Render(truncate(title, innerW)),
+		m.theme.muted.Render(truncate("Optional reasoning_content (Chat) or reasoning summary (Responses). Leave empty to clear.", innerW)),
+		"",
+		m.reasoningInput.View(),
+		"",
+		m.theme.muted.Render(truncate("Ctrl+S save draft · Esc cancel", innerW)),
 	}
 	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }

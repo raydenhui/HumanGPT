@@ -101,6 +101,8 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clearSelection()
 		m.showRaw = !m.showRaw
 		m.refreshViewport()
+	case "R":
+		return m, m.openReasoningModal()
 	case "s":
 		m.expandSystem = !m.expandSystem
 		m.clearSelection()
@@ -135,6 +137,13 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m.timeoutCmd(id)
 			})
 		}
+	case "D":
+		if len(m.pending) > 0 {
+			n := len(m.pending)
+			m.openConfirm("Discard All Pending?", fmt.Sprintf("Discard all %d pending requests (returns 503 to waiting clients).", n), "D", func() tea.Cmd {
+				return m.discardAllCmd()
+			})
+		}
 	case "/":
 		m.filtering = true
 		m.filterInput.SetValue(m.pendingFilter)
@@ -155,6 +164,16 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.viewport.HalfViewUp()
 	}
 	return m, nil
+}
+
+func nextHistoryStatus(cur string) string {
+	order := []string{"", "answered", "streamed", "errored", "discarded", "timed_out", "interrupted"}
+	for i, s := range order {
+		if s == cur {
+			return order[(i+1)%len(order)]
+		}
+	}
+	return ""
 }
 
 func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -189,6 +208,24 @@ func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.expandTools = !m.expandTools
 		m.clearSelection()
 		m.refreshViewport()
+	case "F":
+		m.historyStatus = nextHistoryStatus(m.historyStatus)
+		m.historyIdx = 0
+		label := "all"
+		if m.historyStatus != "" {
+			label = m.historyStatus
+		}
+		return m, tea.Batch(m.loadRequests(true), m.setToast("History filter: "+label, false))
+	case "L":
+		if m.historyLimit <= 0 {
+			m.historyLimit = 200
+		}
+		m.historyLimit += 200
+		return m, tea.Batch(m.loadRequests(true), m.setToast(fmt.Sprintf("History limit: %d", m.historyLimit), false))
+	case "C":
+		m.openConfirm("Clear History?", "Delete all finished requests and stored responses.", "C", func() tea.Cmd {
+			return m.clearHistoryCmd()
+		})
 	case "y":
 		return m, m.copyDetailCmd()
 	case "v":
@@ -313,6 +350,9 @@ func (m *Model) handleComposerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Type == tea.KeyCtrlE {
 		return m, m.openComposerExternalEditor()
+	}
+	if msg.Type == tea.KeyCtrlR {
+		return m, m.openReasoningModal()
 	}
 	if msg.Alt && msg.String() == "alt+z" {
 		m.toggleComposerExpanded()
@@ -555,6 +595,7 @@ func (m *Model) submitComposer() tea.Cmd {
 	}
 
 	mode := m.effectiveStreamMode(sel)
+	reasoning := strings.TrimSpace(m.reasoningDrafts[sel.ID])
 	m.submitting = true
 	m.composing = false
 	m.composer.Blur()
@@ -563,15 +604,16 @@ func (m *Model) submitComposer() tea.Cmd {
 		m.pendingSubmit = &submitWork{
 			requestID:  sel.ID,
 			text:       text,
+			reasoning:  reasoning,
 			toolCalls:  append([]openai.ToolCall(nil), staged...),
 			streamMode: mode,
 		}
 		return nil
 	}
-	return m.sendAnswer(sel.ID, text, staged, mode)
+	return m.sendAnswer(sel.ID, text, reasoning, staged, mode)
 }
 
-func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall, streamMode string) tea.Cmd {
+func (m *Model) sendAnswer(id, text, reasoning string, calls []openai.ToolCall, streamMode string) tea.Cmd {
 	inputs := make([]client.ToolCallInput, 0, len(calls))
 	for _, tc := range calls {
 		inputs = append(inputs, client.ToolCallInput{
@@ -582,6 +624,7 @@ func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall, streamMode 
 	}
 	return m.sendAnswerInput(id, client.AnswerInput{
 		Text:       text,
+		Reasoning:  reasoning,
 		ToolCalls:  inputs,
 		StreamMode: streamMode,
 	}, fmt.Sprintf("Answered %s", shortID(id)))
@@ -627,6 +670,7 @@ func (m *Model) acceptSuggestion() tea.Cmd {
 		m.dropQueuedFor(sel.ID)
 		return m.sendAnswerInput(sel.ID, client.AnswerInput{
 			Text:         sug.Text,
+			Reasoning:    sug.Reasoning,
 			Refusal:      sug.Refusal,
 			FinishReason: sug.FinishReason,
 		}, fmt.Sprintf("Sent rule %s to %s", sug.RuleName, shortID(sel.ID)))
@@ -634,8 +678,12 @@ func (m *Model) acceptSuggestion() tea.Cmd {
 	if len(sug.ToolCalls) > 0 {
 		m.stagedCalls[sel.ID] = append([]openai.ToolCall(nil), sug.ToolCalls...)
 	}
+	if sug.Reasoning != "" {
+		m.reasoningDrafts[sel.ID] = sug.Reasoning
+	}
 	m.drafts[sel.ID] = sug.Text
 	m.syncComposerToSelected()
+	m.refreshViewport()
 	m.composing = true
 	m.composer.Focus()
 	return tea.Batch(

@@ -28,6 +28,7 @@ type toolModal struct {
 	tools          []openai.Tool
 	pickerIdx      int
 	choice         openai.ToolChoiceInfo
+	singleCall     bool
 	rawMode        bool
 	fields         []schema.Field
 	fieldInputs    []textarea.Model
@@ -36,6 +37,16 @@ type toolModal struct {
 	validationErrs []string
 	descVP         viewport.Model
 	descFocus      bool
+}
+
+func isParallelToolCallsFalse(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var doc struct {
+		ParallelToolCalls *bool `json:"parallel_tool_calls"`
+	}
+	return json.Unmarshal(body, &doc) == nil && doc.ParallelToolCalls != nil && !*doc.ParallelToolCalls
 }
 
 type editorFinishedMsg struct {
@@ -86,13 +97,14 @@ func (m *Model) openToolModal() tea.Cmd {
 	m.composer.Blur()
 	m.modal = modalTool
 	m.toolModal = toolModal{
-		step:      toolStepPicker,
-		requestID: sel.ID,
-		tools:     tools,
-		pickerIdx: pickerIdx,
-		choice:    choice,
-		rawInput:  rawIn,
-		descVP:    viewport.New(30, 8),
+		step:       toolStepPicker,
+		requestID:  sel.ID,
+		tools:      tools,
+		pickerIdx:  pickerIdx,
+		choice:     choice,
+		singleCall: isParallelToolCallsFalse(m.detail.Body),
+		rawInput:   rawIn,
+		descVP:     viewport.New(30, 8),
 	}
 	m.syncToolDescViewport(true)
 	return m.claimCmd(sel.ID)
@@ -347,6 +359,9 @@ func (m *Model) handleToolPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncToolDescViewport(true)
 		}
 	case "g":
+		if m.toolModal.singleCall && len(m.stagedCalls[reqID]) >= 1 {
+			return m, m.setToast("parallel_tool_calls is false — only 1 tool call allowed (press x to undo)", true)
+		}
 		tool := m.toolModal.tools[m.toolModal.pickerIdx]
 		args, err := schema.GenerateJSON(tool.Parameters, false)
 		if err != nil {
@@ -392,6 +407,9 @@ func (m *Model) handleToolFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyCtrlE:
 		return m, m.openExternalEditor()
 	case tea.KeyCtrlA:
+		if m.toolModal.singleCall && len(m.stagedCalls[m.toolModal.requestID]) >= 1 {
+			return m, m.setToast("parallel_tool_calls is false — only 1 tool call allowed (press x to undo)", true)
+		}
 		args, ok := m.validateToolForm()
 		if !ok {
 			return m, nil
@@ -480,6 +498,9 @@ func (m *Model) focusToolField(nextIdx int) tea.Cmd {
 }
 
 func (m *Model) stageAndSubmitToolForm() (tea.Model, tea.Cmd) {
+	if m.toolModal.singleCall && len(m.stagedCalls[m.toolModal.requestID]) >= 1 {
+		return m, m.setToast("parallel_tool_calls is false — only 1 tool call allowed (press x to undo)", true)
+	}
 	args, ok := m.validateToolForm()
 	if !ok {
 		return m, nil
@@ -777,6 +798,9 @@ func (m *Model) renderToolModal() string {
 		} else if m.toolModal.choice.Mode == openai.ToolChoiceSpecific {
 			title += " (forced: " + m.toolModal.choice.ForcedTool + ")"
 		}
+		if m.toolModal.singleCall {
+			title += " [single tool call]"
+		}
 
 		var leftLines []string
 		stagedReserve := 0
@@ -898,8 +922,12 @@ func (m *Model) renderToolModal() string {
 	if m.toolModal.rawMode {
 		hint = "PgUp/Dn scroll desc · Ctrl+G gen · Ctrl+J form · Ctrl+E editor · Ctrl+A +add · Ctrl+S send · Esc back"
 	}
+	formTitle := fmt.Sprintf("%s (%s)", selTool.Name, modeTag)
+	if m.toolModal.singleCall {
+		formTitle += " [single tool call]"
+	}
 	lines := []string{
-		m.theme.sectionTitle.Render(truncate(fmt.Sprintf("%s (%s)", selTool.Name, modeTag), modalW-6)),
+		m.theme.sectionTitle.Render(truncate(formTitle, modalW-6)),
 		"",
 		columns,
 		"",

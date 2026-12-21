@@ -71,6 +71,11 @@ func ModelNotFound(id string) *APIError {
 	return e
 }
 
+// ResponseNotFound is a 404 for missing or deleted /v1/responses/{id}.
+func ResponseNotFound(id string) *APIError {
+	return NewError(404, "invalid_request_error", "response_not_found", "Response with id '%s' not found.", id)
+}
+
 // Discarded is a 503 for a request the operator threw away.
 func Discarded() *APIError {
 	return NewError(503, "api_connection_error", "request_discarded", "Request discarded by the operator")

@@ -29,7 +29,9 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 
 | Method and path | Notes |
 |---|---|
-| `GET /api/requests` | Lists requests. Default returns `pending` oldest first. Pass `state=done` for finished requests newest first, `q` to search by id, model, or summary, and `limit` (default `200`). Pending items include `live_client` (`true` while an HTTP waiter is parked). |
+| `GET /api/requests` | Lists requests. Default returns `pending` oldest first. Pass `state=done` for finished requests newest first, `status` for an exact finished state, `endpoint` to filter by route, `q` to search by id, model, or summary, `limit` (default `200`), and `offset` for paging. Pending items include `live_client` (`true` while an HTTP waiter is parked). |
+| `DELETE /api/requests` | Deletes all finished (non-pending) requests and their stored responses. Returns `{"ok": true, "deleted": n}`. |
+| `POST /api/requests/discard-all` | Discards all pending requests (`503` to waiting clients). Returns `{"ok": true, "discarded": n}`. |
 | `GET /api/requests/{id}` | Returns `request` (including `live_client`), `summary`, `body`, `response`, `answer`, `emitted` (live text already streamed while pending), and `suggestion` (from a matching `suggest` rule, if any). |
 | `POST /api/requests/{id}/claim` | Optional JSON `{"operator": "name"}` (defaults to `"anonymous"`). Marks who is answering the request. |
 | `POST /api/requests/{id}/delta` | Sends `{"text": "..."}` to a parked streaming request immediately. Returns `409` if the request is not pending or not streaming. |
@@ -52,7 +54,7 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 | `PUT /api/settings` | Updates `stream_mode` (`word-chunk`, `char-chunk`, or `once`), `stream_chunk_delay_ms` (`0`–`10000`), `char_grace_ms` (`0`–`10000`), `api_key`, `request_timeout_s` (`0`–`86400`), `theme` (`dark`, `light`, `high-contrast`), `bell`, and `rules_paused`. |
 | `POST /api/rules/reload` | Reloads `RULES_FILE` from disk and returns updated `rules` and `auto_rules` counts. |
 | `GET /api/models` | Lists the merged model catalog (`{"models": [...]}`). |
-| `PUT /api/models/{id...}` | Creates or updates model metadata with `{"description": "...", "pricing": ...}`. |
+| `PUT /api/models/{id...}` | Creates or updates model metadata and capability overrides (`description`, `pricing`, `vision`, `tool_use`, `max_model_len`). |
 | `DELETE /api/models/{id...}` | Deletes a stored model entry. |
 
 ## Answer and delta shapes
@@ -69,6 +71,7 @@ unset, `/api/*` is open. `GET /healthz` and `GET /` never require a token.
 {
   "operator": "alice",
   "text": "Hello world",
+  "reasoning": "Optional thinking summary",
   "refusal": "",
   "tool_calls": [
     {"id": "call_1", "name": "get_weather", "arguments": {"city": "Paris"}}

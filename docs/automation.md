@@ -19,18 +19,28 @@ default_reply: "No rule matched."
 rules:
   - name: greet
     mode: auto # auto (default) or suggest
+    once: false # true: match only once until rules reload
     match:
       endpoint: /v1/chat/completions
       model: "*"
       user_regex: "^hello (.+)$"
+      system_regex: ""
+      tool_result_regex: ""
+      last_role: user # system, developer, user, assistant, or tool
       has_tool: get_weather
       tool_choice: required
+      has_images: false
+      min_messages: 0
+      max_messages: 0
+      turn: 0 # 1-based user turn count (0 = any)
     delay_ms: 0
     chunk_delay_ms: 0
     reply:
       text: "Hi {{match.1}} on {{model}}"
+      reasoning: "" # optional reasoning_content / reasoning summary
       finish_reason: stop # stop or length
       refusal: ""
+      auto_json: false # true: generate JSON from response_format schema
 ```
 
 ### Modes
@@ -40,9 +50,10 @@ rules:
 
 ### Template variables
 
-`reply.text` and `reply.refusal` support these variables:
+`reply.text`, `reply.reasoning`, and `reply.refusal` support these variables:
 
 - `{{last_user}}`: the last user message text
+- `{{last_tool_result}}`: the last tool message text
 - `{{model}}`: the request's `model` field
 - `{{endpoint}}`: the request path (`/v1/chat/completions`, `/v1/responses`, `/v1/completions`)
 - `{{match.0}}`, `{{match.1}}`, ...: regex match and capture groups from `user_regex`

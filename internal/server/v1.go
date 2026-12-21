@@ -47,6 +47,180 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, *openai.APIError)
 	return raw, nil
 }
 
+func (s *Server) getResponse(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	reqID, ok := openai.RequestIDFromResponseID(id)
+	if !ok {
+		writeError(w, openai.ResponseNotFound(id))
+		return
+	}
+	reqRow, err := s.store.GetRequest(reqID)
+	if err != nil || reqRow.Endpoint != openai.EndpointResponses {
+		writeError(w, openai.ResponseNotFound(id))
+		return
+	}
+	resp, err := s.store.GetResponse(reqID)
+	if err != nil {
+		writeError(w, openai.ResponseNotFound(id))
+		return
+	}
+	writeRawJSON(w, http.StatusOK, resp.Body)
+}
+
+func (s *Server) deleteResponse(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	reqID, ok := openai.RequestIDFromResponseID(id)
+	if !ok {
+		writeError(w, openai.ResponseNotFound(id))
+		return
+	}
+	reqRow, err := s.store.GetRequest(reqID)
+	if err != nil || reqRow.Endpoint != openai.EndpointResponses {
+		writeError(w, openai.ResponseNotFound(id))
+		return
+	}
+	if err := s.store.DeleteResponse(reqID); err != nil {
+		writeError(w, openai.ResponseNotFound(id))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      id,
+		"object":  "response.deleted",
+		"deleted": true,
+	})
+}
+
+func previousResponseIDFromBody(endpoint string, body []byte) string {
+	if endpoint != openai.EndpointResponses || len(body) == 0 {
+		return ""
+	}
+	var doc struct {
+		PreviousResponseID string `json:"previous_response_id"`
+	}
+	if json.Unmarshal(body, &doc) != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.PreviousResponseID)
+}
+
+func parallelToolCallsFromBody(body []byte) *bool {
+	if len(body) == 0 {
+		return nil
+	}
+	var doc struct {
+		ParallelToolCalls *bool `json:"parallel_tool_calls"`
+	}
+	if json.Unmarshal(body, &doc) != nil {
+		return nil
+	}
+	return doc.ParallelToolCalls
+}
+
+func (s *Server) expandPreviousResponse(req *openai.Request) (string, *openai.APIError) {
+	if req.Endpoint != openai.EndpointResponses {
+		return "", nil
+	}
+	prevID, _ := req.Body["previous_response_id"].(string)
+	prevID = strings.TrimSpace(prevID)
+	if prevID == "" {
+		return "", nil
+	}
+
+	const maxDepth = 50
+	visited := map[string]bool{}
+	type link struct {
+		req  *openai.Request
+		resp *store.Response
+	}
+	var chain []link
+	curID := prevID
+	for depth := 0; curID != "" && depth < maxDepth; depth++ {
+		if visited[curID] {
+			break
+		}
+		visited[curID] = true
+		reqID, ok := openai.RequestIDFromResponseID(curID)
+		if !ok {
+			if depth == 0 {
+				return "", openai.ResponseNotFound(prevID)
+			}
+			break
+		}
+		prevRow, err := s.store.GetRequest(reqID)
+		if err != nil || prevRow.Endpoint != openai.EndpointResponses {
+			if depth == 0 {
+				return "", openai.ResponseNotFound(prevID)
+			}
+			break
+		}
+		prevResp, err := s.store.GetResponse(reqID)
+		if err != nil {
+			if depth == 0 {
+				return "", openai.ResponseNotFound(prevID)
+			}
+			break
+		}
+		parsedPrev, apiErr := openai.ParseResponses(prevRow.Body)
+		if apiErr != nil {
+			if depth == 0 {
+				return "", openai.ResponseNotFound(prevID)
+			}
+			break
+		}
+		chain = append(chain, link{req: parsedPrev, resp: prevResp})
+		nextID, _ := parsedPrev.Body["previous_response_id"].(string)
+		curID = strings.TrimSpace(nextID)
+	}
+
+	var prior []openai.Message
+	for i := len(chain) - 1; i >= 0; i-- {
+		for _, m := range chain[i].req.Summary.Messages {
+			prior = append(prior, m)
+		}
+		var ans openai.Answer
+		if json.Unmarshal(chain[i].resp.Answer, &ans) == nil {
+			text := ans.Text
+			if text == "" && ans.Refusal != "" {
+				text = ans.Refusal
+			}
+			if text != "" || len(ans.ToolCalls) > 0 {
+				prior = append(prior, openai.Message{
+					Role:      "assistant",
+					Text:      text,
+					ToolCalls: ans.ToolCalls,
+				})
+			}
+		}
+	}
+	if len(prior) > 0 {
+		// Keep current system/developer instructions at the very front, then prior turns, then new turns.
+		var curSys, curRest []openai.Message
+		for _, m := range req.Summary.Messages {
+			if (m.Role == "system" || m.Role == "developer") && len(curRest) == 0 {
+				curSys = append(curSys, m)
+			} else {
+				curRest = append(curRest, m)
+			}
+		}
+		merged := make([]openai.Message, 0, len(curSys)+len(prior)+len(curRest))
+		merged = append(merged, curSys...)
+		merged = append(merged, prior...)
+		merged = append(merged, curRest...)
+		req.Summary.Messages = merged
+		extraToks := 0
+		for _, m := range prior {
+			if m.Text != "" {
+				extraToks += openai.Tokens(m.Text)
+			}
+			for _, tc := range m.ToolCalls {
+				extraToks += openai.Tokens(tc.Name + tc.Arguments)
+			}
+		}
+		req.Summary.PromptTokens += extraToks
+	}
+	return prevID, nil
+}
+
 func (s *Server) handleV1(parse func([]byte) (*openai.Request, *openai.APIError)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw, apiErr := readBody(w, r)
@@ -59,6 +233,12 @@ func (s *Server) handleV1(parse func([]byte) (*openai.Request, *openai.APIError)
 			writeError(w, apiErr)
 			return
 		}
+		prevID, apiErr := s.expandPreviousResponse(req)
+		if apiErr != nil {
+			writeError(w, apiErr)
+			return
+		}
+		_ = prevID
 
 		cfgSettings := s.settings()
 		mode := req.StreamMode
@@ -150,6 +330,8 @@ func (s *Server) serveImmediateAnswer(
 	meta := openai.Meta{
 		RequestID: row.ID, Model: row.Model, PromptTokens: req.Summary.PromptTokens,
 		Created: int64(row.CreatedAt), ToolChoice: req.Summary.ToolChoice,
+		PreviousResponseID: previousResponseIDFromBody(row.Endpoint, row.Body),
+		ParallelToolCalls:  parallelToolCallsFromBody(row.Body),
 	}
 	env := s.buildEnvelope(row.Endpoint, meta, ans)
 	body, _ := json.Marshal(env)
@@ -171,7 +353,7 @@ func (s *Server) serveImmediateAnswer(
 	}
 	sw := newSSEWriter(w)
 	enc := openai.NewStream(req.Endpoint, meta, req.IncludeUsage)
-	if delay > 0 && ans.Text != "" {
+	if delay > 0 && ans.Text != "" && !(req.Endpoint == openai.EndpointResponses && ans.Reasoning != "") {
 		if !streamChunks(r.Context(), sw, enc, ans.Text, row.StreamMode, delay) {
 			return
 		}
@@ -274,6 +456,8 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, req *openai
 	meta := openai.Meta{
 		RequestID: row.ID, Model: row.Model, PromptTokens: req.Summary.PromptTokens,
 		Created: int64(row.CreatedAt), ToolChoice: req.Summary.ToolChoice,
+		PreviousResponseID: previousResponseIDFromBody(row.Endpoint, row.Body),
+		ParallelToolCalls:  parallelToolCallsFromBody(row.Body),
 	}
 	enc := openai.NewStream(req.Endpoint, meta, req.IncludeUsage)
 	delay := time.Duration(s.settings().ChunkDelayMS) * time.Millisecond
@@ -314,7 +498,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, req *openai
 				if out.ChunkDelayMS > 0 {
 					effDelay = time.Duration(out.ChunkDelayMS) * time.Millisecond
 				}
-				if !(effMode == openai.ModeOnce && out.ChunkDelayMS == 0) && effDelay > 0 && out.Answer.Text != "" {
+				if !(effMode == openai.ModeOnce && out.ChunkDelayMS == 0) && effDelay > 0 && out.Answer.Text != "" && !(req.Endpoint == openai.EndpointResponses && out.Answer.Reasoning != "") {
 					if rem := openai.MissingSuffix(emitted.String(), out.Answer.Text); rem != "" {
 						if !streamChunks(r.Context(), sw, enc, rem, effMode, effDelay) {
 							return

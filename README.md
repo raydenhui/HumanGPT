@@ -29,12 +29,15 @@ gets the exact OpenAI wire format back.
   multiline form with full tool descriptions, dynamic `Ctrl+G` examples, raw JSON / external
   editor (`Ctrl+E` with OS defaults on Windows, macOS, and Linux), JSON Schema validation, parallel
   tool calls, and `response_format` checks.
-- **Automation, export & error injection:** YAML rules (`auto` and `suggest`, with live pause and
-  reload), session record/replay, one-key History export (`E`) and resend (`f`), error presets
-  (`429` with `Retry-After`, `500`, `400`, `401`, `length`, `content_filter`, slow stream, mid-stream
-  drop), custom HTTP status or chunk delay, and live API key, timeout, and theme settings.
-- **OpenAI wire compatibility:** `/v1/models`, `/v1/chat/completions`, `/v1/responses`,
-  `/v1/completions`, and `/v1/embeddings`, tested against the official `openai` Python SDK.
+- **Automation, export & error injection:** Multi-turn YAML rules (`auto`, `suggest`, `once`,
+  `auto_json`, `{{last_tool_result}}`, live pause and reload), session record/replay, one-key
+  History export (`E`) and resend (`f`), error presets (`429` with `Retry-After`, `500`, `400`,
+  `401`, `length`, `content_filter`, slow stream, mid-stream drop), custom HTTP status or chunk
+  delay, per-model capability overrides, and live API key, timeout, and theme settings.
+- **OpenAI wire compatibility & CLI:** `/v1/models`, `/v1/chat/completions`, `/v1/responses`
+  (including `previous_response_id`, `GET`/`DELETE`, and optional reasoning output with
+  `reasoning_tokens`), `/v1/completions`, and `/v1/embeddings`, plus `queue`, `reply`, and
+  `db prune` CLI commands, tested against the official `openai` Python SDK.
 
 ## Install
 

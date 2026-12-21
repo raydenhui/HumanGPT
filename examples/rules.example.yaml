@@ -40,3 +40,20 @@ rules:
       user_regex: "(?i)^hello"
     reply:
       text: "Hello! Received on {{endpoint}} for {{model}}."
+
+  # Reply after a tool result using {{last_tool_result}}.
+  - name: after-tool-summary
+    mode: auto
+    match:
+      last_role: tool
+      tool_result_regex: "sunny|rain|temp"
+    reply:
+      text: "Tool reported: {{last_tool_result}}"
+
+  # Auto-generate schema-valid JSON when response_format requests json_schema.
+  - name: auto-json-example
+    mode: auto
+    match:
+      user_regex: "(?i)^give me json"
+    reply:
+      auto_json: true

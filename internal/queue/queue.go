@@ -270,6 +270,25 @@ func (q *Queue) Release(id, state string) error {
 	return nil
 }
 
+// DiscardAll discards every pending request and returns how many were released.
+func (q *Queue) DiscardAll() (int, error) {
+	rows, err := q.store.ListRequests(store.ListFilter{Pending: true, Limit: 100000})
+	if err != nil {
+		return 0, err
+	}
+	discarded := 0
+	for _, r := range rows {
+		if err := q.Release(r.ID, store.StateDiscarded); err != nil {
+			if errors.Is(err, store.ErrNotPending) || errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return discarded, err
+		}
+		discarded++
+	}
+	return discarded, nil
+}
+
 // Requeue puts a finished request back in the queue. Its client is gone, so
 // an answer is stored but not sent anywhere.
 func (q *Queue) Requeue(id string) error {

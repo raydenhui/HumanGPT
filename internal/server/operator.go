@@ -22,6 +22,8 @@ func (s *Server) operatorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/meta", s.apiMeta)
 	mux.HandleFunc("GET /api/events", s.apiEvents)
 	mux.HandleFunc("GET /api/requests", s.apiListRequests)
+	mux.HandleFunc("DELETE /api/requests", s.apiClearHistory)
+	mux.HandleFunc("POST /api/requests/discard-all", s.apiDiscardAll)
 	mux.HandleFunc("GET /api/requests/{id}", s.apiGetRequest)
 	mux.HandleFunc("POST /api/requests/{id}/claim", s.apiClaim)
 	mux.HandleFunc("POST /api/requests/{id}/delta", s.apiDelta)
@@ -129,7 +131,18 @@ func toItem(r *store.Request) RequestItem {
 func (s *Server) apiListRequests(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	f := store.ListFilter{Pending: q.Get("state") != "done", Limit: limit, Search: q.Get("q")}
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	f := store.ListFilter{
+		Pending:  q.Get("state") != "done",
+		Limit:    limit,
+		Offset:   offset,
+		Search:   q.Get("q"),
+		Status:   strings.TrimSpace(q.Get("status")),
+		Endpoint: strings.TrimSpace(q.Get("endpoint")),
+	}
 	rows, err := s.store.ListRequests(f)
 	if err != nil {
 		storeError(w, err)
@@ -144,6 +157,25 @@ func (s *Server) apiListRequests(w http.ResponseWriter, r *http.Request) {
 		items = append(items, it)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"requests": items})
+}
+
+func (s *Server) apiClearHistory(w http.ResponseWriter, _ *http.Request) {
+	deleted, err := s.store.DeleteFinishedRequests()
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	s.hub.Publish(queue.Event{Type: "request.updated"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+}
+
+func (s *Server) apiDiscardAll(w http.ResponseWriter, _ *http.Request) {
+	discarded, err := s.queue.DiscardAll()
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "discarded": discarded})
 }
 
 // RequestDetail is everything the operator needs to answer one request.
@@ -176,7 +208,7 @@ func (s *Server) apiGetRequest(w http.ResponseWriter, r *http.Request) {
 		d.Emitted = s.queue.Emitted(row.ID)
 		if eng := s.currentRules(); eng != nil && !s.settings().RulesPaused {
 			probe := &openai.Request{Endpoint: row.Endpoint, Model: row.Model, Summary: d.Summary}
-			if res := eng.Match(probe); res != nil && res.Mode == rules.ModeSuggest {
+			if res := eng.MatchSuggest(probe); res != nil && res.Mode == rules.ModeSuggest {
 				d.Suggestion = res.Suggestion
 			}
 		}
@@ -225,6 +257,7 @@ func (s *Server) apiDelta(w http.ResponseWriter, r *http.Request) {
 type AnswerInput struct {
 	Operator     string          `json:"operator"`
 	Text         string          `json:"text"`
+	Reasoning    string          `json:"reasoning"`
 	Refusal      string          `json:"refusal"`
 	ToolCalls    []ToolCallInput `json:"tool_calls"`
 	FinishReason string          `json:"finish_reason"`
@@ -241,7 +274,7 @@ type ToolCallInput struct {
 }
 
 func (in AnswerInput) toAnswer() (openai.Answer, error) {
-	a := openai.Answer{Text: in.Text, Refusal: in.Refusal, FinishReason: in.FinishReason}
+	a := openai.Answer{Text: in.Text, Reasoning: in.Reasoning, Refusal: in.Refusal, FinishReason: in.FinishReason}
 	for i, c := range in.ToolCalls {
 		args := strings.TrimSpace(string(c.Arguments))
 		if strings.HasPrefix(args, `"`) {
@@ -293,6 +326,8 @@ func (s *Server) apiAnswer(w http.ResponseWriter, r *http.Request) {
 	meta := openai.Meta{
 		RequestID: row.ID, Model: row.Model, PromptTokens: sum.PromptTokens,
 		Created: int64(row.CreatedAt), ToolChoice: sum.ToolChoice,
+		PreviousResponseID: previousResponseIDFromBody(row.Endpoint, row.Body),
+		ParallelToolCalls:  parallelToolCallsFromBody(row.Body),
 	}
 	envelope := s.buildEnvelope(row.Endpoint, meta, answer)
 	operator := strings.TrimSpace(in.Operator)
@@ -566,9 +601,16 @@ func (s *Server) apiSaveModel(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Description string          `json:"description"`
 		Pricing     json.RawMessage `json:"pricing"`
+		Vision      *bool           `json:"vision"`
+		ToolUse     *bool           `json:"tool_use"`
+		MaxModelLen int             `json:"max_model_len"`
 	}
 	if e := decode(r, &in); e != nil {
 		writeError(w, e)
+		return
+	}
+	if in.MaxModelLen < 0 {
+		badRequest(w, "max_model_len must be >= 0")
 		return
 	}
 	pricing := strings.TrimSpace(string(in.Pricing))
@@ -579,7 +621,14 @@ func (s *Server) apiSaveModel(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "pricing must be JSON")
 		return
 	}
-	if err := s.store.SaveModelMeta(store.ModelMeta{ID: r.PathValue("id"), Description: in.Description, Pricing: pricing}); err != nil {
+	if err := s.store.SaveModelMeta(store.ModelMeta{
+		ID:          r.PathValue("id"),
+		Description: in.Description,
+		Pricing:     pricing,
+		Vision:      in.Vision,
+		ToolUse:     in.ToolUse,
+		MaxModelLen: in.MaxModelLen,
+	}); err != nil {
 		badRequest(w, "%s", err.Error())
 		return
 	}

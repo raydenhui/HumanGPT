@@ -66,9 +66,12 @@ CREATE TABLE IF NOT EXISTS templates (
 	updated_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS models (
-	id          TEXT PRIMARY KEY,
-	description TEXT NOT NULL DEFAULT '',
-	pricing     TEXT NOT NULL DEFAULT ''
+	id            TEXT PRIMARY KEY,
+	description   TEXT NOT NULL DEFAULT '',
+	pricing       TEXT NOT NULL DEFAULT '',
+	vision        INTEGER,
+	tool_use      INTEGER,
+	max_model_len INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS settings (
 	key   TEXT PRIMARY KEY,
@@ -100,6 +103,17 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema in %s: %w", path, err)
+	}
+	migrations := []string{
+		`ALTER TABLE models ADD COLUMN vision INTEGER`,
+		`ALTER TABLE models ADD COLUMN tool_use INTEGER`,
+		`ALTER TABLE models ADD COLUMN max_model_len INTEGER NOT NULL DEFAULT 0`,
+	}
+	for _, stmt := range migrations {
+		if _, err := db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("migrate schema in %s: %w", path, err)
+		}
 	}
 	return &Store{db: db}, nil
 }
@@ -164,9 +178,12 @@ func (s *Store) GetRequest(id string) (*Request, error) {
 
 // ListFilter selects requests for ListRequests.
 type ListFilter struct {
-	Pending bool // true: pending only, oldest first; false: finished, newest first
-	Limit   int
-	Search  string // matched against model and summary text
+	Pending  bool // true: pending only, oldest first; false: finished, newest first
+	Limit    int
+	Offset   int
+	Search   string // matched against model and summary text
+	Status   string // optional exact state filter when Pending is false
+	Endpoint string // optional exact endpoint filter
 }
 
 // ListRequests lists pending or finished requests.
@@ -180,6 +197,14 @@ func (s *Store) ListRequests(f ListFilter) ([]*Request, error) {
 		q += `state = 'pending'`
 	} else {
 		q += `state != 'pending'`
+		if f.Status != "" {
+			q += ` AND state = ?`
+			args = append(args, f.Status)
+		}
+	}
+	if f.Endpoint != "" {
+		q += ` AND endpoint = ?`
+		args = append(args, f.Endpoint)
 	}
 	if f.Search != "" {
 		q += ` AND (model LIKE ? OR summary LIKE ? OR id LIKE ?)`
@@ -193,6 +218,10 @@ func (s *Store) ListRequests(f ListFilter) ([]*Request, error) {
 	}
 	q += ` LIMIT ?`
 	args = append(args, f.Limit)
+	if f.Offset > 0 {
+		q += ` OFFSET ?`
+		args = append(args, f.Offset)
+	}
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -207,6 +236,53 @@ func (s *Store) ListRequests(f ListFilter) ([]*Request, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// DeleteFinishedRequests deletes every non-pending request and its stored response.
+func (s *Store) DeleteFinishedRequests() (int64, error) {
+	return s.PruneRequests(0, false)
+}
+
+// PruneRequests removes non-pending requests updated at or before now-olderThan
+// (or all finished requests when olderThan <= 0). When vacuum is true, VACUUM
+// runs after the transaction commits.
+func (s *Store) PruneRequests(olderThan time.Duration, vacuum bool) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	var deleted int64
+	if olderThan > 0 {
+		cutoff := float64(time.Now().Add(-olderThan).UnixNano()) / 1e9
+		if _, err := tx.Exec(`DELETE FROM responses WHERE request_id IN (SELECT id FROM requests WHERE state != 'pending' AND updated_at <= ?)`, cutoff); err != nil {
+			return 0, err
+		}
+		res, err := tx.Exec(`DELETE FROM requests WHERE state != 'pending' AND updated_at <= ?`, cutoff)
+		if err != nil {
+			return 0, err
+		}
+		deleted, _ = res.RowsAffected()
+	} else {
+		if _, err := tx.Exec(`DELETE FROM responses WHERE request_id IN (SELECT id FROM requests WHERE state != 'pending')`); err != nil {
+			return 0, err
+		}
+		res, err := tx.Exec(`DELETE FROM requests WHERE state != 'pending'`)
+		if err != nil {
+			return 0, err
+		}
+		deleted, _ = res.RowsAffected()
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if vacuum {
+		if _, err := s.db.Exec(`VACUUM`); err != nil {
+			return deleted, fmt.Errorf("vacuum: %w", err)
+		}
+	}
+	return deleted, nil
 }
 
 // CountPending returns the number of pending requests.
@@ -353,6 +429,18 @@ func (s *Store) GetResponse(id string) (*Response, error) {
 	return &r, nil
 }
 
+// DeleteResponse removes the stored response for a request.
+func (s *Store) DeleteResponse(requestID string) error {
+	res, err := s.db.Exec(`DELETE FROM responses WHERE request_id = ?`, requestID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------- templates
 
 // Template is a saved answer.
@@ -412,11 +500,32 @@ type ModelMeta struct {
 	ID          string `json:"id"`
 	Description string `json:"description"`
 	Pricing     string `json:"pricing"`
+	Vision      *bool  `json:"vision,omitempty"`
+	ToolUse     *bool  `json:"tool_use,omitempty"`
+	MaxModelLen int    `json:"max_model_len,omitempty"`
+}
+
+func boolToNullInt(b *bool) sql.NullInt64 {
+	if b == nil {
+		return sql.NullInt64{}
+	}
+	if *b {
+		return sql.NullInt64{Int64: 1, Valid: true}
+	}
+	return sql.NullInt64{Int64: 0, Valid: true}
+}
+
+func nullIntToBool(n sql.NullInt64) *bool {
+	if !n.Valid {
+		return nil
+	}
+	v := n.Int64 != 0
+	return &v
 }
 
 // ListModelMeta returns every stored model entry.
 func (s *Store) ListModelMeta() ([]ModelMeta, error) {
-	rows, err := s.db.Query(`SELECT id, description, pricing FROM models ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, description, pricing, vision, tool_use, max_model_len FROM models ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -424,9 +533,12 @@ func (s *Store) ListModelMeta() ([]ModelMeta, error) {
 	var out []ModelMeta
 	for rows.Next() {
 		var m ModelMeta
-		if err := rows.Scan(&m.ID, &m.Description, &m.Pricing); err != nil {
+		var vision, toolUse sql.NullInt64
+		if err := rows.Scan(&m.ID, &m.Description, &m.Pricing, &vision, &toolUse, &m.MaxModelLen); err != nil {
 			return nil, err
 		}
+		m.Vision = nullIntToBool(vision)
+		m.ToolUse = nullIntToBool(toolUse)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -437,9 +549,18 @@ func (s *Store) SaveModelMeta(m ModelMeta) error {
 	if strings.TrimSpace(m.ID) == "" {
 		return errors.New("model id is required")
 	}
-	_, err := s.db.Exec(`INSERT INTO models (id, description, pricing) VALUES (?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET description = excluded.description, pricing = excluded.pricing`,
-		m.ID, m.Description, m.Pricing)
+	if m.MaxModelLen < 0 {
+		m.MaxModelLen = 0
+	}
+	_, err := s.db.Exec(`INSERT INTO models (id, description, pricing, vision, tool_use, max_model_len)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			description = excluded.description,
+			pricing = excluded.pricing,
+			vision = excluded.vision,
+			tool_use = excluded.tool_use,
+			max_model_len = excluded.max_model_len`,
+		m.ID, m.Description, m.Pricing, boolToNullInt(m.Vision), boolToNullInt(m.ToolUse), m.MaxModelLen)
 	return err
 }
 

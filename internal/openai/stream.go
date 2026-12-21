@@ -75,11 +75,15 @@ func (s *ChatStream) Delta(text string) []string {
 	return []string{s.chunk(map[string]any{"content": text}, nil)}
 }
 
-// Finish sends the rest of the text, the tool calls, the finish reason,
-// usage (when asked for), and [DONE].
+// Finish sends reasoning (if any), the rest of the text, the tool calls, the
+// finish reason, usage (when asked for), and [DONE].
 func (s *ChatStream) Finish(envelope any, a Answer) []string {
 	env := envelope.(*ChatCompletion)
-	frames := s.Delta(MissingSuffix(s.emitted.String(), a.Text))
+	var frames []string
+	if a.Reasoning != "" {
+		frames = append(frames, s.chunk(map[string]any{"reasoning_content": a.Reasoning}, nil))
+	}
+	frames = append(frames, s.Delta(MissingSuffix(s.emitted.String(), a.Text))...)
 	if a.Refusal != "" {
 		frames = append(frames, s.chunk(map[string]any{"refusal": a.Refusal}, nil))
 	}
@@ -118,11 +122,12 @@ func (s *ChatStream) Error(e *APIError) []string {
 
 // ResponsesStream encodes Responses API events.
 type ResponsesStream struct {
-	meta    Meta
-	seq     int
-	started bool
-	msgOpen bool
-	emitted strings.Builder
+	meta     Meta
+	seq      int
+	started  bool
+	msgOpen  bool
+	msgIndex int
+	emitted  strings.Builder
 }
 
 func (s *ResponsesStream) event(name string, payload map[string]any) string {
@@ -152,46 +157,94 @@ func (s *ResponsesStream) start() []string {
 	}
 }
 
-func (s *ResponsesStream) openMessage() []string {
+func (s *ResponsesStream) openMessageAt(index int) []string {
 	if s.msgOpen {
 		return nil
 	}
 	s.msgOpen = true
+	s.msgIndex = index
 	id := MessageItemID(s.meta.RequestID)
 	item := newMessageItem(id, "", "in_progress")
 	item.Content = []OutputText{}
 	return []string{
-		s.event("response.output_item.added", map[string]any{"output_index": 0, "item": item}),
+		s.event("response.output_item.added", map[string]any{"output_index": index, "item": item}),
 		s.event("response.content_part.added", map[string]any{
-			"item_id": id, "output_index": 0, "content_index": 0,
+			"item_id": id, "output_index": index, "content_index": 0,
 			"part": OutputText{Type: "output_text", Text: "", Annotations: []any{}},
 		}),
 	}
 }
 
-// Delta sends one piece of text, opening the response and message first.
-func (s *ResponsesStream) Delta(text string) []string {
+func (s *ResponsesStream) deltaAt(index int, text string) []string {
 	if text == "" {
 		return nil
 	}
-	frames := append(s.start(), s.openMessage()...)
+	frames := append(s.start(), s.openMessageAt(index)...)
 	s.emitted.WriteString(text)
 	return append(frames, s.event("response.output_text.delta", map[string]any{
-		"item_id": MessageItemID(s.meta.RequestID), "output_index": 0, "content_index": 0,
+		"item_id": MessageItemID(s.meta.RequestID), "output_index": s.msgIndex, "content_index": 0,
 		"delta": text, "logprobs": []any{},
 	}))
 }
 
-// Finish closes the message item, streams each function call, and sends
+// Delta sends one piece of text, opening the response and message first.
+func (s *ResponsesStream) Delta(text string) []string {
+	return s.deltaAt(0, text)
+}
+
+// Finish closes output items, streams reasoning / function calls, and sends
 // response.completed (or response.incomplete).
 func (s *ResponsesStream) Finish(envelope any, a Answer) []string {
 	env := envelope.(*Response)
 	frames := s.start()
-	frames = append(frames, s.Delta(MissingSuffix(s.emitted.String(), a.Text))...)
 
-	index := 0
-	for _, out := range env.Output {
+	ordered := env.Output
+	if s.msgOpen {
+		// Live deltas already opened the message item at output_index 0; keep indices consistent.
+		var msgItems, others []any
+		for _, out := range env.Output {
+			if _, ok := out.(MessageItem); ok {
+				msgItems = append(msgItems, out)
+			} else {
+				others = append(others, out)
+			}
+		}
+		if len(msgItems) > 0 {
+			ordered = append(msgItems, others...)
+			env.Output = ordered
+		}
+	}
+
+	for index, out := range ordered {
 		switch item := out.(type) {
+		case ReasoningItem:
+			added := item
+			added.Status = "in_progress"
+			added.Summary = []ReasoningSummaryPart{}
+			summaryText := ""
+			if len(item.Summary) > 0 {
+				summaryText = item.Summary[0].Text
+			}
+			frames = append(frames,
+				s.event("response.output_item.added", map[string]any{"output_index": index, "item": added}),
+				s.event("response.reasoning_summary_part.added", map[string]any{
+					"item_id": item.ID, "output_index": index, "summary_index": 0,
+					"part": ReasoningSummaryPart{Type: "summary_text", Text: ""},
+				}),
+				s.event("response.reasoning_summary_text.delta", map[string]any{
+					"item_id": item.ID, "output_index": index, "summary_index": 0,
+					"delta": summaryText,
+				}),
+				s.event("response.reasoning_summary_text.done", map[string]any{
+					"item_id": item.ID, "output_index": index, "summary_index": 0,
+					"text": summaryText,
+				}),
+				s.event("response.reasoning_summary_part.done", map[string]any{
+					"item_id": item.ID, "output_index": index, "summary_index": 0,
+					"part": ReasoningSummaryPart{Type: "summary_text", Text: summaryText},
+				}),
+				s.event("response.output_item.done", map[string]any{"output_index": index, "item": item}),
+			)
 		case MessageItem:
 			if len(item.Content) > 0 && item.Content[0].Type == "refusal" {
 				id := item.ID
@@ -213,14 +266,20 @@ func (s *ResponsesStream) Finish(envelope any, a Answer) []string {
 				)
 				break
 			}
-			frames = append(frames, s.openMessage()...)
-			text := item.Content[0].Text
+			text := ""
+			var part OutputText
+			if len(item.Content) > 0 {
+				text = item.Content[0].Text
+				part = item.Content[0]
+			}
+			frames = append(frames, s.openMessageAt(index)...)
+			frames = append(frames, s.deltaAt(index, MissingSuffix(s.emitted.String(), text))...)
 			frames = append(frames,
 				s.event("response.output_text.done", map[string]any{
 					"item_id": item.ID, "output_index": index, "content_index": 0, "text": text, "logprobs": []any{},
 				}),
 				s.event("response.content_part.done", map[string]any{
-					"item_id": item.ID, "output_index": index, "content_index": 0, "part": item.Content[0],
+					"item_id": item.ID, "output_index": index, "content_index": 0, "part": part,
 				}),
 				s.event("response.output_item.done", map[string]any{"output_index": index, "item": item}),
 			)
@@ -240,7 +299,6 @@ func (s *ResponsesStream) Finish(envelope any, a Answer) []string {
 				s.event("response.output_item.done", map[string]any{"output_index": index, "item": item}),
 			)
 		}
-		index++
 	}
 
 	final := "response.completed"

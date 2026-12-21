@@ -16,7 +16,7 @@ off.
 | `MOCK_STREAM_CHUNK_DELAY_MS` | `0` | Pause between words or chunks while streaming. `0` sends right away. |
 | `MOCK_CHAR_GRACE_MS` | `250` | Grace delay before locking characters in `char-chunk` mode. `0` locks at once. |
 | `MOCK_STREAM_MODE` | `word-chunk` | Default stream mode: `word-chunk`, `char-chunk`, or `once`. Settings can change it live. |
-| `MODELS_CONFIG` | `models.json` | JSON model list: `{"models": [{"id", "created", "owned_by"}]}`. |
+| `MODELS_CONFIG` | `models.json` | JSON model list: `{"models": [{"id", "created", "owned_by", "vision", "tool_use", "max_model_len"}]}`. |
 | `RULES_FILE` | *(unset)* | Path to a YAML rules file (`--rules` overrides it). See [automation.md](automation.md). |
 | `RECORD_DIR` | *(unset)* | Directory where answered requests are written as JSON fixtures (`--record` overrides it). |
 | `REPLAY_DIR` | *(unset)* | Directory of recorded JSON fixtures replayed automatically (`--replay` overrides it). |
@@ -29,6 +29,10 @@ off.
 humangpt [--host HOST] [--port PORT] [--db PATH] [--models PATH] [--rules FILE] [--record DIR] [--replay DIR] [--operator NAME] [--no-mouse] [--env-file PATH]
 humangpt serve [same server flags]
 humangpt attach [url] [--token TOKEN] [--operator NAME] [--no-mouse]
+humangpt queue list [--url URL] [--token TOKEN] [--done] [--status STATE] [--endpoint PATH] [--q TEXT] [--limit N] [--json]
+humangpt queue show <id> [--url URL] [--token TOKEN] [--json]
+humangpt reply <id> [--url URL] [--token TOKEN] [--text TEXT | --text-file FILE] [--reasoning TEXT] [--tool NAME --args JSON] [--error STATUS] [--discard] [--timeout]
+humangpt db prune [--env-file PATH] [--db PATH] [--older-than 7d] [--vacuum]
 humangpt rules check <file>
 ```
 
