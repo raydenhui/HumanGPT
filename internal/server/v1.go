@@ -339,7 +339,7 @@ func (s *Server) serveImmediateAnswer(
 	}
 	sw := newSSEWriter(w)
 	enc := openai.NewStream(req.Endpoint, meta, req.IncludeUsage)
-	if delay > 0 && ans.Text != "" {
+	if delay > 0 && ans.Text != "" && !(req.Endpoint == openai.EndpointResponses && ans.Reasoning != "") {
 		if !streamChunks(r.Context(), sw, enc, ans.Text, row.StreamMode, delay) {
 			return
 		}
@@ -483,7 +483,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, req *openai
 				if out.ChunkDelayMS > 0 {
 					effDelay = time.Duration(out.ChunkDelayMS) * time.Millisecond
 				}
-				if !(effMode == openai.ModeOnce && out.ChunkDelayMS == 0) && effDelay > 0 && out.Answer.Text != "" {
+				if !(effMode == openai.ModeOnce && out.ChunkDelayMS == 0) && effDelay > 0 && out.Answer.Text != "" && !(req.Endpoint == openai.EndpointResponses && out.Answer.Reasoning != "") {
 					if rem := openai.MissingSuffix(emitted.String(), out.Answer.Text); rem != "" {
 						if !streamChunks(r.Context(), sw, enc, rem, effMode, effDelay) {
 							return

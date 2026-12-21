@@ -101,6 +101,8 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clearSelection()
 		m.showRaw = !m.showRaw
 		m.refreshViewport()
+	case "R":
+		return m, m.openReasoningModal()
 	case "s":
 		m.expandSystem = !m.expandSystem
 		m.clearSelection()
@@ -313,6 +315,9 @@ func (m *Model) handleComposerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Type == tea.KeyCtrlE {
 		return m, m.openComposerExternalEditor()
+	}
+	if msg.Type == tea.KeyCtrlR {
+		return m, m.openReasoningModal()
 	}
 	if msg.Alt && msg.String() == "alt+z" {
 		m.toggleComposerExpanded()
@@ -555,6 +560,7 @@ func (m *Model) submitComposer() tea.Cmd {
 	}
 
 	mode := m.effectiveStreamMode(sel)
+	reasoning := strings.TrimSpace(m.reasoningDrafts[sel.ID])
 	m.submitting = true
 	m.composing = false
 	m.composer.Blur()
@@ -563,15 +569,16 @@ func (m *Model) submitComposer() tea.Cmd {
 		m.pendingSubmit = &submitWork{
 			requestID:  sel.ID,
 			text:       text,
+			reasoning:  reasoning,
 			toolCalls:  append([]openai.ToolCall(nil), staged...),
 			streamMode: mode,
 		}
 		return nil
 	}
-	return m.sendAnswer(sel.ID, text, staged, mode)
+	return m.sendAnswer(sel.ID, text, reasoning, staged, mode)
 }
 
-func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall, streamMode string) tea.Cmd {
+func (m *Model) sendAnswer(id, text, reasoning string, calls []openai.ToolCall, streamMode string) tea.Cmd {
 	inputs := make([]client.ToolCallInput, 0, len(calls))
 	for _, tc := range calls {
 		inputs = append(inputs, client.ToolCallInput{
@@ -582,6 +589,7 @@ func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall, streamMode 
 	}
 	return m.sendAnswerInput(id, client.AnswerInput{
 		Text:       text,
+		Reasoning:  reasoning,
 		ToolCalls:  inputs,
 		StreamMode: streamMode,
 	}, fmt.Sprintf("Answered %s", shortID(id)))
@@ -627,6 +635,7 @@ func (m *Model) acceptSuggestion() tea.Cmd {
 		m.dropQueuedFor(sel.ID)
 		return m.sendAnswerInput(sel.ID, client.AnswerInput{
 			Text:         sug.Text,
+			Reasoning:    sug.Reasoning,
 			Refusal:      sug.Refusal,
 			FinishReason: sug.FinishReason,
 		}, fmt.Sprintf("Sent rule %s to %s", sug.RuleName, shortID(sel.ID)))
@@ -634,8 +643,12 @@ func (m *Model) acceptSuggestion() tea.Cmd {
 	if len(sug.ToolCalls) > 0 {
 		m.stagedCalls[sel.ID] = append([]openai.ToolCall(nil), sug.ToolCalls...)
 	}
+	if sug.Reasoning != "" {
+		m.reasoningDrafts[sel.ID] = sug.Reasoning
+	}
 	m.drafts[sel.ID] = sug.Text
 	m.syncComposerToSelected()
+	m.refreshViewport()
 	m.composing = true
 	m.composer.Focus()
 	return tea.Batch(

@@ -72,6 +72,7 @@ type MatchSpec struct {
 // ReplySpec defines a text, JSON schema, or refusal answer.
 type ReplySpec struct {
 	Text         string `yaml:"text"`
+	Reasoning    string `yaml:"reasoning"`
 	AutoJSON     bool   `yaml:"auto_json"`
 	FinishReason string `yaml:"finish_reason"`
 	Refusal      string `yaml:"refusal"`
@@ -98,6 +99,7 @@ type ErrorSpec struct {
 type Suggestion struct {
 	RuleName     string              `json:"rule_name"`
 	Text         string              `json:"text"`
+	Reasoning    string              `json:"reasoning,omitempty"`
 	ToolCalls    []openai.ToolCall   `json:"tool_calls,omitempty"`
 	FinishReason string              `json:"finish_reason,omitempty"`
 	Refusal      string              `json:"refusal,omitempty"`
@@ -467,6 +469,7 @@ func buildResult(r Rule, req *openai.Request, lastUser, lastTool string, capture
 			ans.Text = renderVars(r.Reply.Text, req, lastUser, lastTool, captures)
 		}
 		ans.FinishReason = r.Reply.FinishReason
+		ans.Reasoning = renderVars(r.Reply.Reasoning, req, lastUser, lastTool, captures)
 		ans.Refusal = renderVars(r.Reply.Refusal, req, lastUser, lastTool, captures)
 	}
 	for _, spec := range collectToolSpecs(r) {
@@ -481,6 +484,7 @@ func buildResult(r Rule, req *openai.Request, lastUser, lastTool string, capture
 	res.Suggestion = &Suggestion{
 		RuleName:     r.Name,
 		Text:         ans.Text,
+		Reasoning:    ans.Reasoning,
 		ToolCalls:    ans.ToolCalls,
 		FinishReason: ans.FinishReason,
 		Refusal:      ans.Refusal,

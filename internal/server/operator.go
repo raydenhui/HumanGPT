@@ -225,6 +225,7 @@ func (s *Server) apiDelta(w http.ResponseWriter, r *http.Request) {
 type AnswerInput struct {
 	Operator     string          `json:"operator"`
 	Text         string          `json:"text"`
+	Reasoning    string          `json:"reasoning"`
 	Refusal      string          `json:"refusal"`
 	ToolCalls    []ToolCallInput `json:"tool_calls"`
 	FinishReason string          `json:"finish_reason"`
@@ -241,7 +242,7 @@ type ToolCallInput struct {
 }
 
 func (in AnswerInput) toAnswer() (openai.Answer, error) {
-	a := openai.Answer{Text: in.Text, Refusal: in.Refusal, FinishReason: in.FinishReason}
+	a := openai.Answer{Text: in.Text, Reasoning: in.Reasoning, Refusal: in.Refusal, FinishReason: in.FinishReason}
 	for i, c := range in.ToolCalls {
 		args := strings.TrimSpace(string(c.Arguments))
 		if strings.HasPrefix(args, `"`) {

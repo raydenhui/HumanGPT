@@ -42,6 +42,8 @@ func (m *Model) resize() {
 	paneH := m.detailPaneHeight(bodyH)
 	m.composer.SetWidth(innerW)
 	m.composer.SetHeight(m.composerHeight(paneH, 0))
+	m.reasoningInput.SetWidth(max(24, min(70, m.width-14)))
+	m.reasoningInput.SetHeight(max(4, min(10, m.height-12)))
 	modalInputW := max(24, min(68, m.width-16))
 	m.tplNameInput.Width = max(16, modalInputW-6)
 	m.tplBodyInput.SetWidth(max(24, min(70, m.width-14)))
@@ -87,6 +89,9 @@ func (m *Model) refreshViewport() {
 			extra++
 		}
 		if len(m.stagedCalls[sel.ID]) > 0 {
+			extra++
+		}
+		if strings.TrimSpace(m.reasoningDrafts[sel.ID]) != "" {
 			extra++
 		}
 		compH := m.composerHeight(paneH, extra)
@@ -164,6 +169,8 @@ func (m *Model) View() string {
 		body = m.overlay(body, m.mark("modal:box", m.renderImageViewerModal()), m.width, bodyH)
 	case modalConfirm:
 		body = m.overlay(body, m.mark("modal:box", m.renderConfirmModal()), m.width, bodyH)
+	case modalReasoning:
+		body = m.overlay(body, m.mark("modal:box", m.renderReasoningModal()), m.width, bodyH)
 	}
 
 	return m.zones.scan(lipgloss.JoinVertical(lipgloss.Left, header, body, footer))
@@ -261,6 +268,8 @@ func (m *Model) renderFooter() string {
 		hints = []footerHint{{"←/→", "prev/next", "next-img"}, {"o", "open external", "open"}, {"v / Esc", "close", "esc"}}
 	case m.modal == modalConfirm:
 		hints = []footerHint{{"y / Enter", "confirm", "confirm-yes"}, {"n / Esc", "cancel", "confirm-no"}}
+	case m.modal == modalReasoning:
+		hints = []footerHint{{"Ctrl+S", "save", "send"}, {"Esc", "cancel", "esc"}}
 	case m.filtering:
 		hints = []footerHint{{"Enter", "apply filter", "enter"}, {"Esc", "clear", "esc"}}
 	case m.composing:
@@ -539,6 +548,12 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 			}
 			parts = append(parts, m.mark("detail:staged", m.theme.lockedBox.Width(innerW).Render(
 				truncate(fmt.Sprintf("Tool calls (%d): %s (t to edit)", len(staged), strings.Join(names, ", ")), max(16, innerW-2)),
+			)))
+		}
+		if rDraft := strings.TrimSpace(m.reasoningDrafts[sel.ID]); rDraft != "" {
+			oneLine := strings.Join(strings.Fields(rDraft), " ")
+			parts = append(parts, m.mark("detail:reasoning", m.theme.lockedBox.Width(innerW).Render(
+				truncate(fmt.Sprintf("Reasoning (%d chars): %s (R to edit)", len(rDraft), oneLine), max(16, innerW-2)),
 			)))
 		}
 		compView := m.composer.View()
@@ -1330,6 +1345,24 @@ func (m *Model) renderConfirmModal() string {
 		wrapText(m.confirm.detail, innerW),
 		"",
 		yesBtn + "   " + noBtn,
+	}
+	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
+}
+
+func (m *Model) renderReasoningModal() string {
+	modalW := min(76, max(44, m.width-8))
+	innerW := max(20, modalW-6)
+	title := "Reasoning / Thinking Trace"
+	if m.reasoningReqID != "" {
+		title += " (" + shortID(m.reasoningReqID) + ")"
+	}
+	lines := []string{
+		m.theme.sectionTitle.Render(truncate(title, innerW)),
+		m.theme.muted.Render(truncate("Optional reasoning_content (Chat) or reasoning summary (Responses). Leave empty to clear.", innerW)),
+		"",
+		m.reasoningInput.View(),
+		"",
+		m.theme.muted.Render(truncate("Ctrl+S save draft · Esc cancel", innerW)),
 	}
 	return m.theme.modalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }

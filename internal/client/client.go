@@ -118,6 +118,7 @@ type Template struct {
 type AnswerInput struct {
 	Operator     string          `json:"operator,omitempty"`
 	Text         string          `json:"text"`
+	Reasoning    string          `json:"reasoning,omitempty"`
 	Refusal      string          `json:"refusal,omitempty"`
 	ToolCalls    []ToolCallInput `json:"tool_calls,omitempty"`
 	FinishReason string          `json:"finish_reason,omitempty"`

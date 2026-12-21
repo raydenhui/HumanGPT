@@ -151,9 +151,17 @@ func countInputItems(items []any) int {
 	return total
 }
 
-// CompletionTokens estimates the tokens of an answer, including tool calls.
+// ReasoningTokens estimates the reasoning tokens of an answer.
+func ReasoningTokens(a Answer) int {
+	if a.Reasoning == "" {
+		return 0
+	}
+	return Tokens(a.Reasoning)
+}
+
+// CompletionTokens estimates the tokens of an answer, including reasoning and tool calls.
 func CompletionTokens(a Answer) int {
-	total := Tokens(a.Text)
+	total := Tokens(a.Text) + ReasoningTokens(a)
 	if a.Refusal != "" {
 		total += Tokens(a.Refusal)
 	}

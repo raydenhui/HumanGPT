@@ -294,6 +294,9 @@ func (m *Model) handleRequestsMousePress(px, py int) (tea.Model, tea.Cmd) {
 	if m.zones.inRect("detail:staged", px, py) && m.activeTab == tabQueue {
 		return m, m.openToolModal()
 	}
+	if m.zones.inRect("detail:reasoning", px, py) && m.activeTab == tabQueue {
+		return m, m.openReasoningModal()
+	}
 	if m.zones.inRect("detail:composer", px, py) && m.activeTab == tabQueue {
 		sel := m.selectedItem()
 		if sel != nil && sel.State == store.StatePending {
@@ -585,6 +588,8 @@ func (m *Model) handleFooterClick(action string) (tea.Model, tea.Cmd) {
 			return m.handleAPIKeyEditorKey(tea.KeyMsg{Type: tea.KeyEnter})
 		case m.modal == modalTimeout:
 			return m.handleTimeoutEditorKey(tea.KeyMsg{Type: tea.KeyEnter})
+		case m.modal == modalReasoning:
+			return m.handleReasoningModalKey(tea.KeyMsg{Type: tea.KeyCtrlS})
 		case m.composing:
 			return m, m.submitComposer()
 		}

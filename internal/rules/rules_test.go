@@ -273,3 +273,29 @@ func TestMultiTurnRuleValidationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestRuleReasoningTemplateRendering(t *testing.T) {
+	y := `
+rules:
+  - name: reason_rule
+    mode: suggest
+    match:
+      user_regex: "think"
+    reply:
+      reasoning: "Analyzing {{last_user}} on {{model}}"
+      text: "Done"
+`
+	e, err := Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &openai.Request{
+		Endpoint: openai.EndpointChat,
+		Model:    "gpt-test",
+		Summary:  openai.Summary{Messages: []openai.Message{{Role: "user", Text: "think deeply"}}},
+	}
+	res := e.MatchSuggest(req)
+	if res == nil || res.Answer.Reasoning != "Analyzing think deeply on gpt-test" || res.Answer.Text != "Done" {
+		t.Fatalf("unexpected reasoning rule result: %+v", res)
+	}
+}

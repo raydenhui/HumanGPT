@@ -14,6 +14,7 @@ import (
 
 	"github.com/raydenhui/HumanGPT/internal/client"
 	"github.com/raydenhui/HumanGPT/internal/openai"
+	"github.com/raydenhui/HumanGPT/internal/store"
 )
 
 const (
@@ -39,6 +40,7 @@ const (
 	modalExport
 	modalImageViewer
 	modalConfirm
+	modalReasoning
 )
 
 type confirmState struct {
@@ -79,6 +81,7 @@ type deltaWork struct {
 type submitWork struct {
 	requestID  string
 	text       string
+	reasoning  string
 	toolCalls  []openai.ToolCall
 	streamMode string
 }
@@ -123,6 +126,9 @@ type Model struct {
 	composing        bool
 	composerExpanded bool
 	drafts           map[string]string
+	reasoningDrafts  map[string]string
+	reasoningInput   textarea.Model
+	reasoningReqID   string
 	locked           map[string]string
 	modeOverrides    map[string]string
 	charBufs         map[string]*CharBuffer
@@ -184,6 +190,14 @@ func New(opts Options) *Model {
 	comp.SetHeight(4)
 	comp.SetWidth(60)
 
+	reasoningIn := textarea.New()
+	reasoningIn.Placeholder = "Optional reasoning / thinking trace (Ctrl+S to save, Esc to cancel)"
+	reasoningIn.ShowLineNumbers = false
+	reasoningIn.Prompt = ""
+	reasoningIn.CharLimit = 0
+	reasoningIn.SetHeight(6)
+	reasoningIn.SetWidth(56)
+
 	filterIn := textinput.New()
 	filterIn.Placeholder = "Filter by id, model, or snippet..."
 	filterIn.Prompt = "/ "
@@ -226,31 +240,33 @@ func New(opts Options) *Model {
 	}
 
 	return &Model{
-		ctx:            context.Background(),
-		client:         opts.Client,
-		serverLabel:    label,
-		disableSSE:     opts.DisableSSE,
-		theme:          newTheme(),
-		width:          100,
-		height:         30,
-		settings:       client.Settings{StreamMode: openai.ModeWordChunk, CharGraceMS: 250},
-		filterInput:    filterIn,
-		viewport:       vp,
-		composer:       comp,
-		drafts:         map[string]string{},
-		locked:         map[string]string{},
-		modeOverrides:  map[string]string{},
-		charBufs:       map[string]*CharBuffer{},
-		charSeq:        map[string]int{},
-		nowFunc:        time.Now,
-		stagedCalls:    map[string][]openai.ToolCall{},
-		tplNameInput:   tplName,
-		tplBodyInput:   tplBody,
-		modelIDInput:   modelID,
-		modelDescInput: modelDesc,
-		apiKeyInput:    apiKeyIn,
-		timeoutInput:   timeoutIn,
-		zones:          newZoneManager(),
+		ctx:             context.Background(),
+		client:          opts.Client,
+		serverLabel:     label,
+		disableSSE:      opts.DisableSSE,
+		theme:           newTheme(),
+		width:           100,
+		height:          30,
+		settings:        client.Settings{StreamMode: openai.ModeWordChunk, CharGraceMS: 250},
+		filterInput:     filterIn,
+		viewport:        vp,
+		composer:        comp,
+		drafts:          map[string]string{},
+		reasoningDrafts: map[string]string{},
+		reasoningInput:  reasoningIn,
+		locked:          map[string]string{},
+		modeOverrides:   map[string]string{},
+		charBufs:        map[string]*CharBuffer{},
+		charSeq:         map[string]int{},
+		nowFunc:         time.Now,
+		stagedCalls:     map[string][]openai.ToolCall{},
+		tplNameInput:    tplName,
+		tplBodyInput:    tplBody,
+		modelIDInput:    modelID,
+		modelDescInput:  modelDesc,
+		apiKeyInput:     apiKeyIn,
+		timeoutInput:    timeoutIn,
+		zones:           newZoneManager(),
 	}
 }
 
@@ -605,7 +621,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pendingSubmit != nil {
 			sub := m.pendingSubmit
 			m.pendingSubmit = nil
-			return m, m.sendAnswer(sub.requestID, sub.text, sub.toolCalls, sub.streamMode)
+			return m, m.sendAnswer(sub.requestID, sub.text, sub.reasoning, sub.toolCalls, sub.streamMode)
 		}
 		return m, nil
 
@@ -664,6 +680,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			if msg.clearID != "" {
 				delete(m.drafts, msg.clearID)
+				delete(m.reasoningDrafts, msg.clearID)
 				delete(m.locked, msg.clearID)
 				delete(m.modeOverrides, msg.clearID)
 				delete(m.charBufs, msg.clearID)
@@ -813,6 +830,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleImageViewerKey(msg)
 	case modalConfirm:
 		return m.handleConfirmModalKey(msg)
+	case modalReasoning:
+		return m.handleReasoningModalKey(msg)
 	}
 
 	if m.filtering {
@@ -852,6 +871,65 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleSettingsKey(msg)
 	}
 	return m, nil
+}
+
+func (m *Model) openReasoningModal() tea.Cmd {
+	sel := m.selectedItem()
+	if sel == nil || sel.State != store.StatePending {
+		return nil
+	}
+	m.clearSelection()
+	m.reasoningReqID = sel.ID
+	m.reasoningInput.SetWidth(max(24, min(70, m.width-14)))
+	m.reasoningInput.SetHeight(max(4, min(10, m.height-12)))
+	m.reasoningInput.SetValue(m.reasoningDrafts[sel.ID])
+	m.reasoningInput.CursorEnd()
+	m.composer.Blur()
+	m.reasoningInput.Focus()
+	m.modal = modalReasoning
+	return textarea.Blink
+}
+
+func (m *Model) handleReasoningModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.reasoningInput.Blur()
+		m.reasoningReqID = ""
+		m.closeModal(modalReasoning)
+		if m.composing {
+			m.composer.Focus()
+		}
+		return m, nil
+	case tea.KeyCtrlS:
+		id := m.reasoningReqID
+		if id == "" {
+			if sel := m.selectedItem(); sel != nil {
+				id = sel.ID
+			}
+		}
+		val := strings.TrimSpace(m.reasoningInput.Value())
+		if id != "" {
+			if val == "" {
+				delete(m.reasoningDrafts, id)
+			} else {
+				m.reasoningDrafts[id] = val
+			}
+		}
+		m.reasoningInput.Blur()
+		m.reasoningReqID = ""
+		m.closeModal(modalReasoning)
+		m.refreshViewport()
+		if m.composing {
+			m.composer.Focus()
+		}
+		if val == "" {
+			return m, m.setToast("Cleared reasoning draft", false)
+		}
+		return m, m.setToast(fmt.Sprintf("Saved reasoning (%d chars)", len(val)), false)
+	}
+	var cmd tea.Cmd
+	m.reasoningInput, cmd = m.reasoningInput.Update(msg)
+	return m, cmd
 }
 
 func (m *Model) ensureAgeTick() tea.Cmd {
