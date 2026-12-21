@@ -18,15 +18,17 @@ are active, the TUI header shows `rules: N auto`. Queue items tag endpoints as `
 `cmpl`.
 
 Pass `--operator name` (or set `HUMANGPT_OPERATOR`) to set the operator name shown on claims
-and answers. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or set
-`OPERATOR_TOKEN`) when running `humangpt attach`.
+and answers. Pass `--no-mouse` on `humangpt` or `humangpt attach` to disable mouse capture and use
+native terminal text selection. When the server sets `OPERATOR_TOKEN`, pass `--token <token>` (or
+set `OPERATOR_TOKEN`) when running `humangpt attach`.
 
 ## Tabs
 
-- **1 Queue:** Pending requests on the left, prompt detail and reply box on the right. Press
+- **1 Queue:** Pending requests on the left (with live age, timeout countdown when enabled, and
+  `[no client]` if no HTTP caller is waiting), prompt detail and reply box on the right. Press
   `Enter` or `i` to claim the selected request and start typing.
 - **2 History:** Finished requests with their saved responses. Press `R` to move a finished
-  request back into the pending queue.
+  request back into the pending queue (after confirmation).
 - **3 Templates:** Create, edit, and delete reusable answers. Press `T` in the Queue tab (or
   `Ctrl+T` while typing) to insert one into a reply.
 - **4 Settings:** Cycle stream mode (`word-chunk`, `char-chunk`, `once`), adjust chunk delay
@@ -83,8 +85,16 @@ and future requests:
 - **Highlight and copy:** Click and drag inside the prompt detail pane or the tool description
   pane to highlight text within that pane. Press `y`, right-click, or click `copy selection` in
   the footer to copy the highlighted text. Press `Esc` to clear the highlight.
+- **Disable mouse capture:** Start with `--no-mouse` when you want native terminal selection.
 
 ## Keybindings
+
+Destructive actions (`d` discard/delete, `x` timeout, `R` requeue) open a confirmation modal. Press
+`y`, `Enter`, or repeat the action key to confirm, or press `n` / `Esc` to cancel.
+
+Long `system`/`developer` prompts and large tool lists (more than 3 tools or 400 description
+characters) collapse automatically in the detail pane. Multi-turn requests auto-scroll to the
+latest message when opened.
 
 | Context | Key | Action |
 |---|---|---|
@@ -94,6 +104,7 @@ and future requests:
 | Queue | `j` / `k`, `↑` / `↓` | Move between pending requests |
 | Queue | `Enter`, `i` | Claim and focus the reply box |
 | Queue | `m` | Cycle stream mode (`word-chunk` → `char-chunk` → `once`) |
+| Queue | `z` | Expand or shrink the reply box |
 | Queue | `t` | Open tool-call picker |
 | Queue | `e` | Open error and edge-case menu (`1`-`8` presets, or `9` for custom HTTP status / stream delay) |
 | Queue | `a` | Accept the current rule suggestion into the reply box (or inject suggested error) |
@@ -103,13 +114,16 @@ and future requests:
 | Queue | `G` | Generate JSON skeleton for `response_format` |
 | Queue | `T` | Open template picker |
 | Queue | `r` | Toggle raw request JSON |
+| Queue | `s` / `S` | Expand or collapse long system prompt / tool list |
 | Queue | `c` | Claim request |
-| Queue | `d` | Discard request (`503` to client) |
-| Queue | `x` | Force timeout (`504` to client) |
+| Queue | `d` | Discard request (`503` to client, with confirmation) |
+| Queue | `x` | Force timeout (`504` to client, with confirmation) |
 | Queue / History | `/` | Filter list (`Enter` applies, `Esc` clears) |
 | Queue / History | `Tab`, `l`, `→` | Focus prompt detail pane for scrolling (`Esc` / `Tab` / `h` returns) |
 | Queue / History | `PgUp` / `PgDn`, `Ctrl+U` / `Ctrl+D`, `K` / `J`, mouse wheel | Scroll prompt detail pane (`j`/`k`/`↑`/`↓`/`g`/`G` when detail focused) |
 | Reply box | `Ctrl+S`, `Alt+Enter` | Send answer |
+| Reply box | `Ctrl+E` | Edit reply draft in external editor |
+| Reply box | `Alt+z` | Expand or shrink the reply box |
 | Reply box | `Ctrl+T` | Insert template |
 | Reply box | `Ctrl+G` | Generate JSON skeleton for `response_format` |
 | Reply box | `Esc` | Stop typing (keeps draft) |
@@ -121,9 +135,10 @@ and future requests:
 | Tool form | `Ctrl+A` / `Ctrl+S` | Stage call and add another / stage and send |
 | History | `E` | Export answered request as YAML rule or replay fixture (writes on the server, works over `humangpt attach`) |
 | History | `f` | Resend request back into the live queue |
+| History | `s` / `S` | Expand or collapse long system prompt / tool list |
 | History | `y` / `v` / `o` | Copy detail / open Image Viewer modal / open image in external viewer |
-| History | `R` | Return finished request to queue |
-| Templates | `n`, `e` / `Enter`, `d` | New, edit, or delete template |
+| History | `R` | Return finished request to queue (with confirmation) |
+| Templates | `n`, `e` / `Enter`, `d` | New, edit, or delete template (delete confirms) |
 | Settings | `m` / `Space` / `Enter` | Cycle stream mode (`word-chunk` → `char-chunk` → `once`) |
 | Settings | `+` / `-`, `D` | Change chunk delay by 25 ms, or cycle presets (`0`/`150`/`300`/`500`/`1000` ms) |
 | Settings | `g` | Cycle `char-chunk` grace delay (`0`/`150`/`250`/`350`/`500`/`1000` ms) |
@@ -132,4 +147,4 @@ and future requests:
 | Settings | `a` / `v` / `Y` | Edit or clear `/v1/*` API key / show or hide / copy API key |
 | Settings | `c` | Open pre-filled Python SDK and `curl` snippets (`1`/`y` or `2` to copy) |
 | Settings | `u` / `R` | Pause or resume YAML rules / reload rules file from disk |
-| Settings | `n`, `e`, `d` | Add, edit, or delete model metadata |
+| Settings | `n`, `e`, `d` | Add, edit, or delete model metadata (delete confirms) |
