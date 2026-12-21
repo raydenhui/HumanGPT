@@ -30,6 +30,14 @@ func (m *Model) handleDetailScrollKey(msg tea.KeyMsg) bool {
 		m.viewport.GotoTop()
 	case "G", "end":
 		m.viewport.GotoBottom()
+	case "s":
+		m.expandSystem = !m.expandSystem
+		m.clearSelection()
+		m.refreshViewport()
+	case "S":
+		m.expandTools = !m.expandTools
+		m.clearSelection()
+		m.refreshViewport()
 	case "tab", "esc", "h", "left":
 		m.detailFocus = false
 	default:
@@ -90,6 +98,14 @@ func (m *Model) handleQueueKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.clearSelection()
 		m.showRaw = !m.showRaw
+		m.refreshViewport()
+	case "s":
+		m.expandSystem = !m.expandSystem
+		m.clearSelection()
+		m.refreshViewport()
+	case "S":
+		m.expandTools = !m.expandTools
+		m.clearSelection()
 		m.refreshViewport()
 	case "y":
 		return m, m.copyDetailCmd()
@@ -154,6 +170,14 @@ func (m *Model) handleHistoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.clearSelection()
 		m.showRaw = !m.showRaw
+		m.refreshViewport()
+	case "s":
+		m.expandSystem = !m.expandSystem
+		m.clearSelection()
+		m.refreshViewport()
+	case "S":
+		m.expandTools = !m.expandTools
+		m.clearSelection()
 		m.refreshViewport()
 	case "y":
 		return m, m.copyDetailCmd()

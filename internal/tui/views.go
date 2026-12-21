@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -620,7 +621,34 @@ func (m *Model) renderInlineComposer(locked string, width, height int) string {
 	return strings.Join(visible, "\n")
 }
 
+func formatParamsLine(params map[string]any) string {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		v := params[k]
+		var valStr string
+		switch tv := v.(type) {
+		case map[string]any, []any:
+			raw, err := json.Marshal(tv)
+			if err == nil {
+				valStr = string(raw)
+			} else {
+				valStr = fmt.Sprint(tv)
+			}
+		default:
+			valStr = fmt.Sprint(v)
+		}
+		parts = append(parts, k+"="+valStr)
+	}
+	return "Params: " + strings.Join(parts, " · ")
+}
+
 func (m *Model) renderDetailContent(w int) string {
+	m.lastMsgLine = 0
 	if m.detail == nil {
 		return m.theme.muted.Render("Loading request...")
 	}
@@ -667,8 +695,14 @@ func (m *Model) renderDetailContent(w int) string {
 	if len(metaBadges) > 0 {
 		b.WriteString(strings.Join(metaBadges, "  ") + "\n\n")
 	}
+	if len(sum.Params) > 0 {
+		b.WriteString(m.theme.muted.Render(wrapText(formatParamsLine(sum.Params), max(16, w-2))) + "\n\n")
+	}
 
-	for _, msg := range sum.Messages {
+	for i, msg := range sum.Messages {
+		if i == len(sum.Messages)-1 {
+			m.lastMsgLine = strings.Count(b.String(), "\n")
+		}
 		badge := m.theme.roleBadge(msg.Role).Render(msg.Role)
 		if msg.ToolCallID != "" {
 			if fnName := callNames[msg.ToolCallID]; fnName != "" {
@@ -678,14 +712,31 @@ func (m *Model) renderDetailContent(w int) string {
 		}
 		b.WriteString(badge + "\n")
 		if msg.Text != "" {
-			text := msg.Text
-			if msg.Role == "tool" || msg.ToolCallID != "" {
-				var buf bytes.Buffer
-				if json.Indent(&buf, []byte(strings.TrimSpace(text)), "", "  ") == nil {
-					text = buf.String()
+			isSys := msg.Role == "system" || msg.Role == "developer"
+			nlCount := strings.Count(msg.Text, "\n")
+			if isSys && !m.expandSystem && (nlCount >= 6 || len(msg.Text) > 400) {
+				firstLine := ""
+				for _, line := range strings.Split(msg.Text, "\n") {
+					if t := strings.TrimSpace(line); t != "" {
+						firstLine = t
+						break
+					}
 				}
+				lineCount := nlCount + 1
+				suffix := fmt.Sprintf("… (%d lines, %d chars — press s to expand)", lineCount, len(msg.Text))
+				headW := max(10, w-2-lipgloss.Width(suffix))
+				summary := truncate(firstLine, headW) + suffix
+				b.WriteString(m.theme.muted.Render(summary) + "\n")
+			} else {
+				text := msg.Text
+				if msg.Role == "tool" || msg.ToolCallID != "" {
+					var buf bytes.Buffer
+					if json.Indent(&buf, []byte(strings.TrimSpace(text)), "", "  ") == nil {
+						text = buf.String()
+					}
+				}
+				b.WriteString(wrapText(text, max(16, w-2)) + "\n")
 			}
-			b.WriteString(wrapText(text, max(16, w-2)) + "\n")
 		}
 		for idx, img := range msg.Images {
 			tag := "[image]"
@@ -710,14 +761,26 @@ func (m *Model) renderDetailContent(w int) string {
 	}
 
 	if len(sum.Tools) > 0 {
-		b.WriteString(m.theme.sectionTitle.Render("Tools offered") + "\n")
-		for _, t := range sum.Tools {
-			b.WriteString("  • " + m.theme.keyHint.Render(t.Name) + "\n")
-			if t.Description != "" {
-				b.WriteString("    " + strings.ReplaceAll(wrapText(t.Description, max(16, w-6)), "\n", "\n    ") + "\n")
-			}
+		totalDescChars := 0
+		names := make([]string, len(sum.Tools))
+		for i, t := range sum.Tools {
+			totalDescChars += len(t.Description)
+			names[i] = t.Name
 		}
-		b.WriteString("\n")
+		if !m.expandTools && (len(sum.Tools) > 3 || totalDescChars > 400) {
+			b.WriteString(m.theme.sectionTitle.Render(fmt.Sprintf("Tools offered (%d)", len(sum.Tools))) +
+				" " + m.theme.muted.Render("— press S to expand") + "\n")
+			b.WriteString("  " + m.theme.keyHint.Render(wrapText(strings.Join(names, ", "), max(16, w-4))) + "\n\n")
+		} else {
+			b.WriteString(m.theme.sectionTitle.Render("Tools offered") + "\n")
+			for _, t := range sum.Tools {
+				b.WriteString("  • " + m.theme.keyHint.Render(t.Name) + "\n")
+				if t.Description != "" {
+					b.WriteString("    " + strings.ReplaceAll(wrapText(t.Description, max(16, w-6)), "\n", "\n    ") + "\n")
+				}
+			}
+			b.WriteString("\n")
+		}
 	}
 
 	if len(m.detail.Response) > 0 && string(m.detail.Response) != "null" {

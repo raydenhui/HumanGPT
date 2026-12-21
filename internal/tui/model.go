@@ -95,11 +95,14 @@ type Model struct {
 	filtering   bool
 	filterInput textinput.Model
 
-	detail      *client.RequestDetail
-	detailID    string
-	detailFocus bool
-	showRaw     bool
-	viewport    viewport.Model
+	detail       *client.RequestDetail
+	detailID     string
+	detailFocus  bool
+	showRaw      bool
+	expandSystem bool
+	expandTools  bool
+	lastMsgLine  int
+	viewport     viewport.Model
 
 	composer      textarea.Model
 	composing     bool
@@ -514,7 +517,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncComposerToSelected()
 		m.refreshViewport()
 		if changed {
-			m.viewport.GotoTop()
+			if len(m.detail.Summary.Messages) > 1 && m.lastMsgLine >= max(1, m.viewport.Height-2) {
+				m.viewport.SetYOffset(max(0, m.lastMsgLine-1))
+			} else {
+				m.viewport.GotoTop()
+			}
 		}
 		return m, nil
 
