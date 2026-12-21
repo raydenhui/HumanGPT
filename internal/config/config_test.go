@@ -21,7 +21,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Host != "127.0.0.1" || c.Port != 8000 || c.RequestTimeout != 600*time.Second || c.StreamMode != "word-chunk" ||
-		c.ChunkDelay != 0 || c.SSEKeepalive != 25*time.Second || len(c.CORSOrigins) != 1 || c.APIKey != "" {
+		c.ChunkDelay != 0 || c.CharGrace != 250*time.Millisecond || c.SSEKeepalive != 25*time.Second || len(c.CORSOrigins) != 1 || c.APIKey != "" {
 		t.Fatalf("%+v", c)
 	}
 	if !strings.HasSuffix(c.DBPath, filepath.Join("humangpt", "humangpt.db")) {
@@ -49,7 +49,7 @@ func TestEnvBeatsFile(t *testing.T) {
 
 func TestBadValues(t *testing.T) {
 	for k, v := range map[string]string{
-		"PORT": "abc", "MOCK_REQUEST_TIMEOUT_S": "-1", "MOCK_STREAM_MODE": "fast", "MOCK_STREAM_CHUNK_DELAY_MS": "x",
+		"PORT": "abc", "MOCK_REQUEST_TIMEOUT_S": "-1", "MOCK_STREAM_MODE": "fast", "MOCK_STREAM_CHUNK_DELAY_MS": "x", "MOCK_CHAR_GRACE_MS": "x",
 	} {
 		if _, err := Load("", env(map[string]string{k: v})); err == nil || !strings.Contains(err.Error(), k) {
 			t.Errorf("%s=%s: %v", k, v, err)

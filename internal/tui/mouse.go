@@ -349,6 +349,8 @@ func (m *Model) handleSettingsMousePress(px, py int) (tea.Model, tea.Cmd) {
 		return m, m.cycleStreamMode()
 	case "set:delay":
 		return m.handleSettingsKey(runeKey('D'))
+	case "set:grace":
+		return m.handleSettingsKey(runeKey('g'))
 	case "set:timeout":
 		return m.handleSettingsKey(runeKey('t'))
 	case "set:theme":

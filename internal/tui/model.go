@@ -48,9 +48,10 @@ type deltaWork struct {
 }
 
 type submitWork struct {
-	requestID string
-	text      string
-	toolCalls []openai.ToolCall
+	requestID  string
+	text       string
+	toolCalls  []openai.ToolCall
+	streamMode string
 }
 
 // Model is the Bubble Tea state for the operator UI.
@@ -205,7 +206,7 @@ func New(opts Options) *Model {
 		theme:          newTheme(),
 		width:          100,
 		height:         30,
-		settings:       client.Settings{StreamMode: openai.ModeWordChunk},
+		settings:       client.Settings{StreamMode: openai.ModeWordChunk, CharGraceMS: 250},
 		filterInput:    filterIn,
 		viewport:       vp,
 		composer:       comp,
@@ -563,7 +564,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pendingSubmit != nil {
 			sub := m.pendingSubmit
 			m.pendingSubmit = nil
-			return m, m.sendAnswer(sub.requestID, sub.text, sub.toolCalls)
+			return m, m.sendAnswer(sub.requestID, sub.text, sub.toolCalls, sub.streamMode)
 		}
 		return m, nil
 
@@ -1248,6 +1249,15 @@ func nextDelayPreset(cur int) int {
 	return 0
 }
 
+func nextCharGracePreset(cur int) int {
+	for _, v := range []int{0, 150, 250, 350, 500, 1000} {
+		if cur < v {
+			return v
+		}
+	}
+	return 0
+}
+
 func (m *Model) cycleStreamMode() tea.Cmd {
 	cur := m.settings.StreamMode
 	sel := m.selectedItem()
@@ -1267,7 +1277,7 @@ func (m *Model) cycleStreamMode() tea.Cmd {
 	}
 	toast := fmt.Sprintf("Stream mode: %s", nextMode)
 	if nextMode == openai.ModeCharChunk {
-		toast = fmt.Sprintf("Stream mode: char-chunk (grace %dms · 4 then D to change delay)", next.ChunkDelayMS)
+		toast = fmt.Sprintf("Stream mode: char-chunk (grace %dms · 4 then g to change)", next.CharGraceMS)
 	}
 	if m.activeTab == tabQueue && sel != nil && !sel.Stream {
 		toast = fmt.Sprintf("Default stream mode: %s (current request is non-stream)", nextMode)
@@ -1290,6 +1300,10 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "D":
 		next := m.settings
 		next.ChunkDelayMS = nextDelayPreset(next.ChunkDelayMS)
+		return m, m.saveSettingsCmd(next)
+	case "g":
+		next := m.settings
+		next.CharGraceMS = nextCharGracePreset(next.CharGraceMS)
 		return m, m.saveSettingsCmd(next)
 	case "t":
 		m.timeoutEditing = true
@@ -1511,6 +1525,13 @@ func (m *Model) exportRulePath() string {
 	return "humangpt-rules.yaml"
 }
 
+func (m *Model) exportFixtureDir() string {
+	if m.meta != nil && strings.TrimSpace(m.meta.RecordDir) != "" {
+		return m.meta.RecordDir
+	}
+	return "fixtures"
+}
+
 func (m *Model) handleExportModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "q":
@@ -1527,21 +1548,45 @@ func (m *Model) handleExportModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.setToast("Copied YAML rule to clipboard", false)
 	case "2":
+		if m.detail == nil {
+			m.exportOpen = false
+			return m, m.setToast("No request selected", true)
+		}
+		id := m.detail.Request.ID
 		target := m.exportRulePath()
-		err := AppendRuleToFile(target, m.detail)
 		m.exportOpen = false
-		if err != nil {
-			return m, m.setToast(err.Error(), true)
+		c, base := m.client, m.ctx
+		return m, func() tea.Msg {
+			ctx, cancel := opContext(base)
+			defer cancel()
+			res, err := c.ExportRule(ctx, id, target)
+			if err != nil {
+				return actionDoneMsg{err: err}
+			}
+			msg := "Saved rule to " + res.Path
+			if res.Reloaded {
+				msg += " (reloaded)"
+			}
+			return actionDoneMsg{toast: msg, refresh: res.Reloaded}
 		}
-		return m, m.setToast("Saved rule to "+target, false)
 	case "3":
-		dir := "fixtures"
-		err := SaveReplayFixtureFromDetail(dir, m.detail)
-		m.exportOpen = false
-		if err != nil {
-			return m, m.setToast(err.Error(), true)
+		if m.detail == nil {
+			m.exportOpen = false
+			return m, m.setToast("No request selected", true)
 		}
-		return m, m.setToast("Saved replay fixture to ./fixtures/", false)
+		id := m.detail.Request.ID
+		dir := m.exportFixtureDir()
+		m.exportOpen = false
+		c, base := m.client, m.ctx
+		return m, func() tea.Msg {
+			ctx, cancel := opContext(base)
+			defer cancel()
+			savedDir, err := c.ExportFixture(ctx, id, dir)
+			if err != nil {
+				return actionDoneMsg{err: err}
+			}
+			return actionDoneMsg{toast: "Saved replay fixture to " + savedDir}
+		}
 	}
 	return m, nil
 }
@@ -1594,7 +1639,7 @@ func (m *Model) flushCharBuffer(id string) tea.Cmd {
 	if buf == nil {
 		return nil
 	}
-	delay := time.Duration(m.settings.ChunkDelayMS) * time.Millisecond
+	delay := time.Duration(m.settings.CharGraceMS) * time.Millisecond
 	locked, rem, nextDue := buf.Flush(m.now(), delay)
 	var cmds []tea.Cmd
 	if locked != "" {
@@ -1730,7 +1775,7 @@ func (m *Model) submitComposer() tea.Cmd {
 		return nil
 	}
 	tail := m.composer.Value()
-	text := tail
+	text := m.locked[sel.ID] + tail
 	if m.isLiveWordChunk(sel) {
 		text = m.locked[sel.ID] + FinishTail(tail)
 	} else if m.isLiveCharChunk(sel) {
@@ -1769,22 +1814,24 @@ func (m *Model) submitComposer() tea.Cmd {
 		}
 	}
 
+	mode := m.effectiveStreamMode(sel)
 	m.submitting = true
 	m.composing = false
 	m.composer.Blur()
 
-	if (m.isLiveWordChunk(sel) || m.isLiveCharChunk(sel)) && (m.deltaInFlight || len(m.deltaQueue) > 0) {
+	if m.deltaInFlight || len(m.deltaQueue) > 0 {
 		m.pendingSubmit = &submitWork{
-			requestID: sel.ID,
-			text:      text,
-			toolCalls: append([]openai.ToolCall(nil), staged...),
+			requestID:  sel.ID,
+			text:       text,
+			toolCalls:  append([]openai.ToolCall(nil), staged...),
+			streamMode: mode,
 		}
 		return nil
 	}
-	return m.sendAnswer(sel.ID, text, staged)
+	return m.sendAnswer(sel.ID, text, staged, mode)
 }
 
-func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall) tea.Cmd {
+func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall, streamMode string) tea.Cmd {
 	inputs := make([]client.ToolCallInput, 0, len(calls))
 	for _, tc := range calls {
 		inputs = append(inputs, client.ToolCallInput{
@@ -1793,7 +1840,11 @@ func (m *Model) sendAnswer(id, text string, calls []openai.ToolCall) tea.Cmd {
 			Arguments: json.RawMessage(tc.Arguments),
 		})
 	}
-	return m.sendAnswerInput(id, client.AnswerInput{Text: text, ToolCalls: inputs}, fmt.Sprintf("Answered %s", shortID(id)))
+	return m.sendAnswerInput(id, client.AnswerInput{
+		Text:       text,
+		ToolCalls:  inputs,
+		StreamMode: streamMode,
+	}, fmt.Sprintf("Answered %s", shortID(id)))
 }
 
 func (m *Model) sendAnswerInput(id string, in client.AnswerInput, toast string) tea.Cmd {

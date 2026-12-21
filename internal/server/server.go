@@ -267,6 +267,7 @@ func storeError(w http.ResponseWriter, err error) {
 const (
 	settingStreamMode      = "stream_mode"
 	settingChunkDelay      = "stream_chunk_delay_ms"
+	settingCharGrace       = "char_grace_ms"
 	settingAPIKey          = "api_key"
 	settingRequestTimeoutS = "request_timeout_s"
 	settingTheme           = "theme"
@@ -283,6 +284,7 @@ func ValidTheme(name string) bool {
 type Settings struct {
 	StreamMode      string `json:"stream_mode"`
 	ChunkDelayMS    int    `json:"stream_chunk_delay_ms"`
+	CharGraceMS     int    `json:"char_grace_ms"`
 	APIKey          string `json:"api_key"`
 	RequestTimeoutS int    `json:"request_timeout_s"`
 	Theme           string `json:"theme"`
@@ -303,6 +305,10 @@ func (s *Server) settings() Settings {
 	if err != nil || delay < 0 {
 		delay = int(s.cfg.ChunkDelay / time.Millisecond)
 	}
+	charGrace, err := strconv.Atoi(s.store.GetSetting(settingCharGrace, ""))
+	if err != nil || charGrace < 0 {
+		charGrace = int(s.cfg.CharGrace / time.Millisecond)
+	}
 	timeoutS, err := strconv.Atoi(s.store.GetSetting(settingRequestTimeoutS, ""))
 	if err != nil || timeoutS < 0 {
 		timeoutS = int(s.cfg.RequestTimeout / time.Second)
@@ -316,6 +322,7 @@ func (s *Server) settings() Settings {
 	return Settings{
 		StreamMode:      mode,
 		ChunkDelayMS:    delay,
+		CharGraceMS:     charGrace,
 		APIKey:          s.effectiveAPIKey(),
 		RequestTimeoutS: timeoutS,
 		Theme:           themeName,

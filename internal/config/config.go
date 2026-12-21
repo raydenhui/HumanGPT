@@ -23,6 +23,7 @@ type Config struct {
 	OperatorToken  string // OPERATOR_TOKEN: when set, /api calls must send it
 	RequestTimeout time.Duration
 	ChunkDelay     time.Duration
+	CharGrace      time.Duration
 	StreamMode     string
 	ModelsConfig   string
 	RulesFile      string
@@ -35,7 +36,7 @@ type Config struct {
 // Keys lists every environment variable Config reads.
 var Keys = []string{
 	"HOST", "PORT", "DB_PATH", "OPENAI_API_KEY", "OPERATOR_TOKEN", "MOCK_REQUEST_TIMEOUT_S",
-	"MOCK_STREAM_CHUNK_DELAY_MS", "MOCK_STREAM_MODE", "MODELS_CONFIG", "RULES_FILE",
+	"MOCK_STREAM_CHUNK_DELAY_MS", "MOCK_CHAR_GRACE_MS", "MOCK_STREAM_MODE", "MODELS_CONFIG", "RULES_FILE",
 	"RECORD_DIR", "REPLAY_DIR", "CORS_ORIGINS", "UI_SSE_KEEPALIVE_S",
 }
 
@@ -149,12 +150,17 @@ func Load(dotenvPath string, lookup func(string) (string, bool)) (*Config, error
 	if err != nil {
 		return nil, err
 	}
+	charGrace, err := intVal("MOCK_CHAR_GRACE_MS", "250")
+	if err != nil {
+		return nil, err
+	}
 	keepalive, err := intVal("UI_SSE_KEEPALIVE_S", "25")
 	if err != nil {
 		return nil, err
 	}
 	c.RequestTimeout = time.Duration(timeout) * time.Second
 	c.ChunkDelay = time.Duration(delay) * time.Millisecond
+	c.CharGrace = time.Duration(charGrace) * time.Millisecond
 	c.SSEKeepalive = time.Duration(max(keepalive, 1)) * time.Second
 	for _, o := range strings.Split(get("CORS_ORIGINS", "*"), ",") {
 		if o = strings.TrimSpace(o); o != "" {

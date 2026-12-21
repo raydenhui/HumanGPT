@@ -349,3 +349,22 @@ func TestResendRequestAndReloadRulesError(t *testing.T) {
 		t.Fatalf("resend status=%d, want 200", code)
 	}
 }
+
+func TestResendRequestUsesStreamClientWithoutHTTPTimeout(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	c := New(ts.URL, "", "alice")
+	c.http.Timeout = 40 * time.Millisecond
+
+	status, err := c.ResendRequest(context.Background(), "/v1/chat/completions", json.RawMessage(`{}`), "")
+	if err != nil {
+		t.Fatalf("ResendRequest timed out using c.http instead of c.stream: %v", err)
+	}
+	if status != http.StatusOK {
+		t.Fatalf("status=%d, want 200", status)
+	}
+}

@@ -450,7 +450,7 @@ func (m *Model) renderRequestDetailPane(w, h int, allowCompose bool) string {
 		if !sel.Stream {
 			mode = "non-stream"
 		} else if mode == openai.ModeCharChunk {
-			mode = fmt.Sprintf("char-chunk · %dms grace · m mode", m.settings.ChunkDelayMS)
+			mode = fmt.Sprintf("char-chunk · %dms grace · m mode", m.settings.CharGraceMS)
 		} else {
 			mode = fmt.Sprintf("%s · m mode", mode)
 		}
@@ -790,6 +790,7 @@ func (m *Model) renderSettingsTab(bodyH int) string {
 		m.theme.sectionTitle.Render(truncate("Stream & Queue Settings", innerW)),
 		m.mark("set:mode", truncate(fmt.Sprintf("  Default mode (m):     %s  %s", m.theme.keyHint.Render(m.settings.StreamMode), m.theme.muted.Render("(word-chunk / char-chunk / once)")), innerW)),
 		m.mark("set:delay", truncate(fmt.Sprintf("  Chunk delay (+/-, D): %d ms  %s", m.settings.ChunkDelayMS, m.theme.muted.Render("(presets: 0/150/300/500/1000)")), innerW)),
+		m.mark("set:grace", truncate(fmt.Sprintf("  Char grace (g):       %d ms  %s", m.settings.CharGraceMS, m.theme.muted.Render("(presets: 0/150/250/350/500/1000)")), innerW)),
 		m.mark("set:timeout", truncate(fmt.Sprintf("  Request timeout (t):  %s", m.theme.keyHint.Render(timeoutLabel)), innerW)),
 		truncate(fmt.Sprintf("  Theme (p) / Bell (b): %s / %s", m.mark("set:theme", m.theme.keyHint.Render(themeLabel)), m.mark("set:bell", m.theme.keyHint.Render(bellLabel))), innerW),
 		"",
@@ -1000,7 +1001,7 @@ func (m *Model) renderExportModal() string {
 		"",
 		m.mark("export:1", m.theme.itemNormal.Render("[1 / y] Copy YAML auto rule to clipboard")),
 		m.mark("export:2", m.theme.itemNormal.Render("[2]     Append YAML rule to "+m.exportRulePath())),
-		m.mark("export:3", m.theme.itemNormal.Render("[3]     Save replay fixture to ./fixtures/")),
+		m.mark("export:3", m.theme.itemNormal.Render("[3]     Save replay fixture to "+m.exportFixtureDir())),
 		"",
 		m.theme.muted.Render("1-3 / y export · Esc cancel"),
 	}
@@ -1073,7 +1074,29 @@ func copyRequestDetailText(d *client.RequestDetail, showRaw bool) string {
 	}
 	var b strings.Builder
 	for _, msg := range d.Summary.Messages {
-		fmt.Fprintf(&b, "[%s]\n%s\n\n", msg.Role, msg.Text)
+		header := msg.Role
+		if msg.ToolCallID != "" {
+			header += " call=" + msg.ToolCallID
+		}
+		fmt.Fprintf(&b, "[%s]\n", header)
+		if msg.Text != "" {
+			b.WriteString(msg.Text + "\n")
+		}
+		for _, img := range msg.Images {
+			if strings.HasPrefix(img, "data:") {
+				fmt.Fprintf(&b, "[image: inline data URI (%d bytes)]\n", len(img))
+			} else {
+				fmt.Fprintf(&b, "[image: %s]\n", img)
+			}
+		}
+		for _, tc := range msg.ToolCalls {
+			if tc.ID != "" {
+				fmt.Fprintf(&b, "-> %s(%s) [id=%s]\n", tc.Name, tc.Arguments, tc.ID)
+			} else {
+				fmt.Fprintf(&b, "-> %s(%s)\n", tc.Name, tc.Arguments)
+			}
+		}
+		b.WriteString("\n")
 	}
 	if len(d.Response) > 0 && string(d.Response) != "null" {
 		var buf bytes.Buffer
@@ -1144,25 +1167,38 @@ func wrapText(s string, width int) string {
 			out = append(out, "")
 			continue
 		}
-		for len([]rune(para)) > width {
-			r := []rune(para)
-			split := -1
-			for i := min(width, len(r)-1); i > 0; i-- {
-				if r[i] == ' ' {
-					split = i
+		runes := []rune(para)
+		start := 0
+		for start < len(runes) {
+			col := 0
+			lastSpace := -1
+			end := start
+			for end < len(runes) {
+				rw := lipgloss.Width(string(runes[end]))
+				if col+rw > width && end > start {
 					break
 				}
+				if runes[end] == ' ' {
+					lastSpace = end
+				}
+				col += rw
+				end++
 			}
-			if split > 0 {
-				out = append(out, strings.TrimRight(string(r[:split]), " "))
-				para = strings.TrimLeft(string(r[split+1:]), " ")
+			if end == len(runes) {
+				out = append(out, string(runes[start:end]))
+				break
+			}
+			if lastSpace > start {
+				line := strings.TrimRight(string(runes[start:lastSpace]), " ")
+				out = append(out, line)
+				start = lastSpace + 1
+				for start < len(runes) && runes[start] == ' ' {
+					start++
+				}
 			} else {
-				out = append(out, string(r[:width]))
-				para = string(r[width:])
+				out = append(out, string(runes[start:end]))
+				start = end
 			}
-		}
-		if para != "" {
-			out = append(out, para)
 		}
 	}
 	return strings.Join(out, "\n")
