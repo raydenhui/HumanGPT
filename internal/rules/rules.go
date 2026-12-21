@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
@@ -42,6 +43,7 @@ type File struct {
 type Rule struct {
 	Name         string         `yaml:"name"`
 	Mode         string         `yaml:"mode"`
+	Once         bool           `yaml:"once"`
 	Match        MatchSpec      `yaml:"match"`
 	DelayMS      int            `yaml:"delay_ms"`
 	ChunkDelayMS int            `yaml:"chunk_delay_ms"`
@@ -53,16 +55,24 @@ type Rule struct {
 
 // MatchSpec filters which requests a rule applies to.
 type MatchSpec struct {
-	Endpoint   string `yaml:"endpoint"`
-	Model      string `yaml:"model"`
-	UserRegex  string `yaml:"user_regex"`
-	HasTool    string `yaml:"has_tool"`
-	ToolChoice string `yaml:"tool_choice"`
+	Endpoint        string `yaml:"endpoint"`
+	Model           string `yaml:"model"`
+	UserRegex       string `yaml:"user_regex"`
+	SystemRegex     string `yaml:"system_regex"`
+	ToolResultRegex string `yaml:"tool_result_regex"`
+	LastRole        string `yaml:"last_role"`
+	HasImages       *bool  `yaml:"has_images"`
+	MinMessages     int    `yaml:"min_messages"`
+	MaxMessages     int    `yaml:"max_messages"`
+	Turn            int    `yaml:"turn"`
+	HasTool         string `yaml:"has_tool"`
+	ToolChoice      string `yaml:"tool_choice"`
 }
 
-// ReplySpec defines a text or refusal answer.
+// ReplySpec defines a text, JSON schema, or refusal answer.
 type ReplySpec struct {
 	Text         string `yaml:"text"`
+	AutoJSON     bool   `yaml:"auto_json"`
 	FinishReason string `yaml:"finish_reason"`
 	Refusal      string `yaml:"refusal"`
 }
@@ -106,8 +116,10 @@ type Result struct {
 }
 
 type compiledRule struct {
-	rule Rule
-	re   *regexp.Regexp
+	rule         Rule
+	re           *regexp.Regexp
+	sysRe        *regexp.Regexp
+	toolResultRe *regexp.Regexp
 }
 
 // Engine evaluates compiled rules against requests.
@@ -115,6 +127,17 @@ type Engine struct {
 	unmatched    string
 	defaultReply string
 	rules        []compiledRule
+
+	mu   sync.Mutex
+	used []bool
+}
+
+var validLastRoles = map[string]bool{
+	"system":    true,
+	"developer": true,
+	"user":      true,
+	"assistant": true,
+	"tool":      true,
 }
 
 // Parse validates YAML rules bytes and builds an Engine.
@@ -156,13 +179,39 @@ func Parse(data []byte) (*Engine, error) {
 		if r.DelayMS < 0 || r.ChunkDelayMS < 0 {
 			return nil, fmt.Errorf("rule %q: delays must be >= 0", r.Name)
 		}
+		if r.Match.LastRole != "" && !validLastRoles[r.Match.LastRole] {
+			return nil, fmt.Errorf("rule %q: invalid last_role %q", r.Name, r.Match.LastRole)
+		}
+		if r.Match.MinMessages < 0 || r.Match.MaxMessages < 0 {
+			return nil, fmt.Errorf("rule %q: min_messages and max_messages must be >= 0", r.Name)
+		}
+		if r.Match.MaxMessages > 0 && r.Match.MinMessages > r.Match.MaxMessages {
+			return nil, fmt.Errorf("rule %q: min_messages (%d) exceeds max_messages (%d)", r.Name, r.Match.MinMessages, r.Match.MaxMessages)
+		}
+		if r.Match.Turn < 0 {
+			return nil, fmt.Errorf("rule %q: turn must be >= 0", r.Name)
+		}
 
-		var re *regexp.Regexp
+		var re, sysRe, toolResultRe *regexp.Regexp
 		if r.Match.UserRegex != "" {
 			var err error
 			re, err = regexp.Compile(r.Match.UserRegex)
 			if err != nil {
 				return nil, fmt.Errorf("rule %q: invalid user_regex: %w", r.Name, err)
+			}
+		}
+		if r.Match.SystemRegex != "" {
+			var err error
+			sysRe, err = regexp.Compile(r.Match.SystemRegex)
+			if err != nil {
+				return nil, fmt.Errorf("rule %q: invalid system_regex: %w", r.Name, err)
+			}
+		}
+		if r.Match.ToolResultRegex != "" {
+			var err error
+			toolResultRe, err = regexp.Compile(r.Match.ToolResultRegex)
+			if err != nil {
+				return nil, fmt.Errorf("rule %q: invalid tool_result_regex: %w", r.Name, err)
 			}
 		}
 
@@ -188,13 +237,14 @@ func Parse(data []byte) (*Engine, error) {
 			}
 		}
 
-		compiled = append(compiled, compiledRule{rule: r, re: re})
+		compiled = append(compiled, compiledRule{rule: r, re: re, sysRe: sysRe, toolResultRe: toolResultRe})
 	}
 
 	return &Engine{
 		unmatched:    unmatched,
 		defaultReply: defReply,
 		rules:        compiled,
+		used:         make([]bool, len(compiled)),
 	}, nil
 }
 
@@ -251,23 +301,57 @@ func (e *Engine) AutoCount() int {
 	return n
 }
 
-// Match returns the Result for the first matching rule, or nil if none match.
+// Match returns the Result for the first matching rule, consuming once:true auto rules.
 func (e *Engine) Match(req *openai.Request) *Result {
+	return e.match(req, true)
+}
+
+// MatchSuggest returns the first matching rule without consuming once:true rules.
+func (e *Engine) MatchSuggest(req *openai.Request) *Result {
+	return e.match(req, false)
+}
+
+// Reset clears consumption state for all once:true rules.
+func (e *Engine) Reset() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	for i := range e.used {
+		e.used[i] = false
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) match(req *openai.Request, consume bool) *Result {
 	if e == nil || req == nil {
 		return nil
 	}
 	lastUser := lastUserMessage(req.Summary)
-	for _, cr := range e.rules {
-		captures, ok := matchRule(cr, req, lastUser)
+	lastTool := lastToolResult(req.Summary)
+	sysText := systemText(req.Summary)
+	turns := userTurnCount(req.Summary)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	for i, cr := range e.rules {
+		if cr.rule.Once && e.used[i] {
+			continue
+		}
+		captures, ok := matchRule(cr, req, lastUser, lastTool, sysText, turns)
 		if !ok {
 			continue
 		}
-		return buildResult(cr.rule, req, lastUser, captures)
+		if consume && cr.rule.Once && cr.rule.Mode == ModeAuto {
+			e.used[i] = true
+		}
+		return buildResult(cr.rule, req, lastUser, lastTool, captures)
 	}
 	return nil
 }
 
-func matchRule(cr compiledRule, req *openai.Request, lastUser string) ([]string, bool) {
+func matchRule(cr compiledRule, req *openai.Request, lastUser, lastTool, sysText string, turns int) ([]string, bool) {
 	m := cr.rule.Match
 	if m.Endpoint != "" && m.Endpoint != req.Endpoint {
 		return nil, false
@@ -279,6 +363,29 @@ func matchRule(cr compiledRule, req *openai.Request, lastUser string) ([]string,
 		return nil, false
 	}
 	if m.ToolChoice != "" && !matchToolChoice(m.ToolChoice, req.Summary.ToolChoice) {
+		return nil, false
+	}
+	if m.LastRole != "" {
+		if len(req.Summary.Messages) == 0 || req.Summary.Messages[len(req.Summary.Messages)-1].Role != m.LastRole {
+			return nil, false
+		}
+	}
+	if m.HasImages != nil && (req.Summary.Images > 0) != *m.HasImages {
+		return nil, false
+	}
+	if m.MinMessages > 0 && len(req.Summary.Messages) < m.MinMessages {
+		return nil, false
+	}
+	if m.MaxMessages > 0 && len(req.Summary.Messages) > m.MaxMessages {
+		return nil, false
+	}
+	if m.Turn > 0 && turns != m.Turn {
+		return nil, false
+	}
+	if cr.sysRe != nil && !cr.sysRe.MatchString(sysText) {
+		return nil, false
+	}
+	if cr.toolResultRe != nil && !cr.toolResultRe.MatchString(lastTool) {
 		return nil, false
 	}
 	if cr.re != nil {
@@ -319,7 +426,7 @@ func matchToolChoice(want string, raw any) bool {
 	return false
 }
 
-func buildResult(r Rule, req *openai.Request, lastUser string, captures []string) *Result {
+func buildResult(r Rule, req *openai.Request, lastUser, lastTool string, captures []string) *Result {
 	res := &Result{
 		Mode:         r.Mode,
 		RuleName:     r.Name,
@@ -331,7 +438,7 @@ func buildResult(r Rule, req *openai.Request, lastUser string, captures []string
 			Status:        r.Error.Status,
 			Type:          r.Error.Type,
 			Code:          r.Error.Code,
-			Message:       renderVars(r.Error.Message, req, lastUser, captures),
+			Message:       renderVars(r.Error.Message, req, lastUser, lastTool, captures),
 			RetryAfterS:   r.Error.RetryAfterS,
 			DropMidStream: r.Error.DropMidStream,
 		}
@@ -342,12 +449,28 @@ func buildResult(r Rule, req *openai.Request, lastUser string, captures []string
 
 	ans := openai.Answer{}
 	if r.Reply != nil {
-		ans.Text = renderVars(r.Reply.Text, req, lastUser, captures)
+		if r.Reply.AutoJSON {
+			rf := openai.ParseResponseFormat(req.Summary.ResponseFormat)
+			if len(rf.Schema) > 0 {
+				if gen, err := schema.GenerateJSON(rf.Schema, false); err == nil && gen != "" {
+					ans.Text = gen
+				}
+			}
+			if ans.Text == "" {
+				if r.Reply.Text != "" {
+					ans.Text = renderVars(r.Reply.Text, req, lastUser, lastTool, captures)
+				} else {
+					ans.Text = "{}"
+				}
+			}
+		} else {
+			ans.Text = renderVars(r.Reply.Text, req, lastUser, lastTool, captures)
+		}
 		ans.FinishReason = r.Reply.FinishReason
-		ans.Refusal = renderVars(r.Reply.Refusal, req, lastUser, captures)
+		ans.Refusal = renderVars(r.Reply.Refusal, req, lastUser, lastTool, captures)
 	}
 	for _, spec := range collectToolSpecs(r) {
-		args := buildToolArgs(spec, req, lastUser, captures)
+		args := buildToolArgs(spec, req, lastUser, lastTool, captures)
 		ans.ToolCalls = append(ans.ToolCalls, openai.ToolCall{
 			Name:      spec.Name,
 			Arguments: args,
@@ -374,7 +497,7 @@ func collectToolSpecs(r Rule) []ToolCallSpec {
 	return out
 }
 
-func buildToolArgs(spec ToolCallSpec, req *openai.Request, lastUser string, captures []string) string {
+func buildToolArgs(spec ToolCallSpec, req *openai.Request, lastUser, lastTool string, captures []string) string {
 	if spec.AutoArgs {
 		for _, t := range req.Summary.Tools {
 			if t.Name == spec.Name {
@@ -390,13 +513,13 @@ func buildToolArgs(spec ToolCallSpec, req *openai.Request, lastUser string, capt
 		return "{}"
 	}
 	if s, ok := spec.Arguments.(string); ok {
-		s = renderVars(s, req, lastUser, captures)
+		s = renderVars(s, req, lastUser, lastTool, captures)
 		if strings.TrimSpace(s) == "" {
 			return "{}"
 		}
 		return s
 	}
-	rendered := renderAny(spec.Arguments, req, lastUser, captures)
+	rendered := renderAny(spec.Arguments, req, lastUser, lastTool, captures)
 	b, err := json.Marshal(rendered)
 	if err != nil {
 		return "{}"
@@ -404,20 +527,20 @@ func buildToolArgs(spec ToolCallSpec, req *openai.Request, lastUser string, capt
 	return string(b)
 }
 
-func renderAny(v any, req *openai.Request, lastUser string, captures []string) any {
+func renderAny(v any, req *openai.Request, lastUser, lastTool string, captures []string) any {
 	switch x := v.(type) {
 	case string:
-		return renderVars(x, req, lastUser, captures)
+		return renderVars(x, req, lastUser, lastTool, captures)
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, val := range x {
-			out[k] = renderAny(val, req, lastUser, captures)
+			out[k] = renderAny(val, req, lastUser, lastTool, captures)
 		}
 		return out
 	case []any:
 		out := make([]any, len(x))
 		for i, val := range x {
-			out[i] = renderAny(val, req, lastUser, captures)
+			out[i] = renderAny(val, req, lastUser, lastTool, captures)
 		}
 		return out
 	default:
@@ -425,11 +548,12 @@ func renderAny(v any, req *openai.Request, lastUser string, captures []string) a
 	}
 }
 
-func renderVars(s string, req *openai.Request, lastUser string, captures []string) string {
+func renderVars(s string, req *openai.Request, lastUser, lastTool string, captures []string) string {
 	if !strings.Contains(s, "{{") {
 		return s
 	}
 	out := strings.ReplaceAll(s, "{{last_user}}", lastUser)
+	out = strings.ReplaceAll(out, "{{last_tool_result}}", lastTool)
 	out = strings.ReplaceAll(out, "{{model}}", req.Model)
 	out = strings.ReplaceAll(out, "{{endpoint}}", req.Endpoint)
 	for i, cap := range captures {
@@ -448,4 +572,33 @@ func lastUserMessage(sum openai.Summary) string {
 		return sum.Messages[len(sum.Messages)-1].Text
 	}
 	return ""
+}
+
+func lastToolResult(sum openai.Summary) string {
+	for i := len(sum.Messages) - 1; i >= 0; i-- {
+		if sum.Messages[i].Role == "tool" {
+			return sum.Messages[i].Text
+		}
+	}
+	return ""
+}
+
+func systemText(sum openai.Summary) string {
+	var parts []string
+	for _, msg := range sum.Messages {
+		if (msg.Role == "system" || msg.Role == "developer") && msg.Text != "" {
+			parts = append(parts, msg.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func userTurnCount(sum openai.Summary) int {
+	n := 0
+	for _, msg := range sum.Messages {
+		if msg.Role == "user" {
+			n++
+		}
+	}
+	return n
 }

@@ -143,3 +143,133 @@ func TestCheckFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMultiTurnMatchersOnceAndAutoJSON(t *testing.T) {
+	e, err := Parse([]byte(`
+rules:
+  - name: first_only
+    once: true
+    mode: auto
+    match:
+      turn: 1
+      system_regex: "helpful"
+      user_regex: "^start"
+    reply:
+      text: "first turn reply"
+  - name: after_tool
+    mode: auto
+    match:
+      last_role: tool
+      tool_result_regex: "temp.*22"
+      min_messages: 2
+      max_messages: 5
+    reply:
+      text: "Observed: {{last_tool_result}}"
+  - name: image_check
+    mode: auto
+    match:
+      has_images: true
+    reply:
+      text: "saw image"
+  - name: auto_json_rule
+    mode: auto
+    match:
+      user_regex: "^json please"
+    reply:
+      auto_json: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req1 := &openai.Request{
+		Endpoint: openai.EndpointChat,
+		Model:    "human-gpt",
+		Summary: openai.Summary{
+			Messages: []openai.Message{
+				{Role: "system", Text: "You are a helpful bot."},
+				{Role: "user", Text: "start conversation"},
+			},
+		},
+	}
+	// MatchSuggest must not consume once rule.
+	if sug := e.MatchSuggest(req1); sug == nil || sug.RuleName != "first_only" {
+		t.Fatalf("expected MatchSuggest hit on first_only, got %+v", sug)
+	}
+	if res := e.Match(req1); res == nil || res.RuleName != "first_only" || res.Answer.Text != "first turn reply" {
+		t.Fatalf("expected first Match hit, got %+v", res)
+	}
+	if res := e.Match(req1); res != nil {
+		t.Fatalf("expected once rule exhausted on second Match, got %+v", res)
+	}
+	e.Reset()
+	if res := e.Match(req1); res == nil || res.RuleName != "first_only" {
+		t.Fatalf("expected once rule reusable after Reset, got %+v", res)
+	}
+
+	// Tool result matcher + {{last_tool_result}} template variable.
+	reqTool := &openai.Request{
+		Endpoint: openai.EndpointChat,
+		Model:    "human-gpt",
+		Summary: openai.Summary{
+			Messages: []openai.Message{
+				{Role: "user", Text: "weather?"},
+				{Role: "assistant", ToolCalls: []openai.ToolCall{{ID: "c1", Name: "get_weather", Arguments: "{}"}}},
+				{Role: "tool", ToolCallID: "c1", Text: `{"temp":22,"sky":"clear"}`},
+			},
+		},
+	}
+	resTool := e.Match(reqTool)
+	if resTool == nil || resTool.RuleName != "after_tool" || !strings.Contains(resTool.Answer.Text, `"temp":22`) {
+		t.Fatalf("after_tool=%+v", resTool)
+	}
+
+	// HasImages matcher.
+	reqImg := &openai.Request{
+		Endpoint: openai.EndpointChat,
+		Model:    "human-gpt",
+		Summary: openai.Summary{
+			Messages: []openai.Message{{Role: "user", Text: "look", Images: []string{"https://example.com/a.png"}}},
+			Images:   1,
+		},
+	}
+	if resImg := e.Match(reqImg); resImg == nil || resImg.RuleName != "image_check" {
+		t.Fatalf("image_check=%+v", resImg)
+	}
+
+	// AutoJSON matcher.
+	reqJSON := &openai.Request{
+		Endpoint: openai.EndpointChat,
+		Model:    "human-gpt",
+		Summary: openai.Summary{
+			Messages: []openai.Message{{Role: "user", Text: "json please"}},
+			ResponseFormat: map[string]any{
+				"type": "json_schema",
+				"json_schema": map[string]any{
+					"name":   "weather",
+					"schema": map[string]any{"type": "object", "required": []any{"city"}, "properties": map[string]any{"city": map[string]any{"type": "string"}}},
+				},
+			},
+		},
+	}
+	resJSON := e.Match(reqJSON)
+	if resJSON == nil || resJSON.RuleName != "auto_json_rule" || !strings.Contains(resJSON.Answer.Text, `"city"`) {
+		t.Fatalf("auto_json_rule=%+v", resJSON)
+	}
+}
+
+func TestMultiTurnRuleValidationErrors(t *testing.T) {
+	bad := []string{
+		"rules:\n  - name: bad_role\n    match:\n      last_role: boss\n    reply:\n      text: hi\n",
+		"rules:\n  - name: bad_sys\n    match:\n      system_regex: '[bad'\n    reply:\n      text: hi\n",
+		"rules:\n  - name: bad_tool\n    match:\n      tool_result_regex: '[bad'\n    reply:\n      text: hi\n",
+		"rules:\n  - name: bad_min\n    match:\n      min_messages: -1\n    reply:\n      text: hi\n",
+		"rules:\n  - name: bad_range\n    match:\n      min_messages: 5\n      max_messages: 2\n    reply:\n      text: hi\n",
+		"rules:\n  - name: bad_turn\n    match:\n      turn: -2\n    reply:\n      text: hi\n",
+	}
+	for _, y := range bad {
+		if _, err := Parse([]byte(y)); err == nil {
+			t.Errorf("expected parse error for:\n%s", y)
+		}
+	}
+}

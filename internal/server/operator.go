@@ -176,7 +176,7 @@ func (s *Server) apiGetRequest(w http.ResponseWriter, r *http.Request) {
 		d.Emitted = s.queue.Emitted(row.ID)
 		if eng := s.currentRules(); eng != nil && !s.settings().RulesPaused {
 			probe := &openai.Request{Endpoint: row.Endpoint, Model: row.Model, Summary: d.Summary}
-			if res := eng.Match(probe); res != nil && res.Mode == rules.ModeSuggest {
+			if res := eng.MatchSuggest(probe); res != nil && res.Mode == rules.ModeSuggest {
 				d.Suggestion = res.Suggestion
 			}
 		}
